@@ -125,7 +125,9 @@ can be missed or misread.
   drafts. Completing inside a section number replaces the entire
   identifier with the heading's spelling and preserves a following pinpoint.
 - A repeated number in one draft produces a warning (`duplicate-heading`)
-  linked to its first occurrence.
+  linked to its first occurrence. The server sends up to 100 of these
+  warnings per draft. If there are more, the last warning gives the total.
+  All headings still participate in navigation and conflict detection.
 - Drafts of the same title that share numbers each get one informational
   notice (`ambiguous-heading`). It counts distinct shared sections and
   links to one matching heading in another open draft. **F12** lists all

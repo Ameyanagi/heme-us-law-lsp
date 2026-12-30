@@ -153,3 +153,30 @@ test "Moved headings refresh only linked peers at their current versions in each
         c.shutdown()?
     }
 }
+
+test "Duplicate warnings are bounded while late headings and cross-draft links stay visible" {
+    let c = heme.TestClient.new(server())?
+    let a = "untitled:many"
+    let b = "untitled:other"
+    let repeated = "§ 1. Same\n".repeat(105)
+    c.open(a, "uslaw", "Title 99\n${repeated}§ 2. Last\nSee § 2.")?
+    let reports = c.diagnostics(a).get()?.diagnostics
+    assert reports.len() == 100
+    let final = reports[99]
+    assert final.code == .Some("duplicate-heading")
+    assert final.message.contains("100 of 104")
+    assert final.range.start.line == 101
+    assert final.related_information[0].location.range.start.line == 1
+    assert c.symbols(a)?.get()?.len() == 106
+    assert c.definition(a, pos(107, 5))?.get()?[0].range.start.line == 106
+    assert c.definition(a, pos(1, 2))?.get()?.len() == 105
+    c.open(b, "uslaw", "Title 99\n§ 2. Second")?
+    let fresh = c.diagnostics(a).get()?.diagnostics
+    assert fresh.len() == 101 && fresh[100].code == .Some("ambiguous-heading")
+    assert fresh[100].related_information[0].location.uri == b
+    assert c.definition(a, pos(107, 5))?.get()?.len() == 2
+    c.replace(a, "Title 99\n§ 1. First\n§ 1. Last")?
+    assert c.diagnostics(a).get()?.diagnostics.len() == 1
+    assert c.diagnostics(b).get()?.diagnostics.is_empty()
+    c.shutdown()?
+}

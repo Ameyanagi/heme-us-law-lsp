@@ -263,15 +263,25 @@ priv fn repeated_headings(outline: Outline) -> Vec<Repeat> {
     repeats
 }
 
+// Limit only the published warnings. Every heading still participates
+// in resolution, including candidates beyond the last visible warning.
+priv const WARNING_LIMIT: u64 = 100
+
 priv fn duplicates(outline: Outline) -> Vec<heme.Diagnostic> {
     let problems: Vec<heme.Diagnostic> = []
-    for pair in outline.repeats {
+    let count = outline.repeats.len()
+    for i in 0..std.num.min(count, WARNING_LIMIT) {
+        let pair = outline.repeats[i]
         let original = outline.entries[outline.headings[pair.first]].range
         let range = outline.entries[outline.headings[pair.repeated]].range
         let line = original.start.line + 1
+        let message = "Duplicate heading. The same section number appears on line $line."
+        if i + 1 == WARNING_LIMIT && count > WARNING_LIMIT {
+            message.push(" Showing $WARNING_LIMIT of $count duplicate headings.")
+        }
         problems.push(heme.Diagnostic {
             range, severity: .Warning, source: .Some("heme-us-law"), code: .Some("duplicate-heading")
-            message: "Duplicate heading. The same section number appears on line $line."
+            message: move message
             related_information: [heme.RelatedInformation {
                 location: heme.Location { uri: outline.uri.clone(), range: original }
                 message: "First heading with this section number"
