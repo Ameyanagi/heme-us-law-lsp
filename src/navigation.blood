@@ -5,6 +5,7 @@ priv struct Prefix {
     typed: str
     number: str
     scope: str
+    separate_word: bool
 }
 
 // Use the typed prefix for filtering. Replace the whole section number
@@ -36,6 +37,10 @@ priv fn prefix_at(doc: heme.Document, pos: heme.Position, before: view str, loca
         range: heme.Range { start: point, end }, typed: before[start..].clone()
         number: number.replace("–", "-").replace("‑", "-")
         scope: if scope.is_empty() { local.scope.clone() } else { move scope }
+        // An empty slot before a word consumes the only separating
+        // space in "§ |of title ...". Keep the caret inside the edit.
+        separate_word: cursor == digits && stop == cursor && cursor < line.len() &&
+            std.text.is_alphanumeric(std.text.decode_char(line, cursor).c)
     })
 }
 
@@ -66,7 +71,10 @@ priv fn completion(mut library: Library, ctx: heme.Context, pos: heme.Position,
             list.items.push(heme.CompletionItem {
                 label: h.label.clone(), kind: .Reference, detail: .Some(h.detail.clone())
                 filter_text: if h.label.starts_with(prefix.typed) { .None } else { .Some("${prefix.typed} ${h.label}") }
-                text_edit: .Some(heme.TextEdit { range: prefix.range, new_text: h.label.clone() })
+                text_edit: .Some(heme.TextEdit {
+                    range: prefix.range
+                    new_text: if prefix.separate_word { "${h.label} " } else { h.label.clone() }
+                })
             })
         }
     }

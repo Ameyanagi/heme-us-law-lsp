@@ -76,7 +76,7 @@ async function append(doc, suffix) {
 
 // Apply the provider's exact edit inside VS Code and check the entire
 // document, including the suffix after a cursor in the middle of a token.
-async function complete(doc, before, after, expected, keep = '') {
+async function complete(doc, before, after, expected, keep = '', insert = expected) {
   await append(doc, '\n🪐 ' + before + after)
   const original = doc.getText()
   const cursor = doc.positionAt(original.length - after.length)
@@ -85,11 +85,11 @@ async function complete(doc, before, after, expected, keep = '') {
   assert.ok(item, `No completion for ${expected}`)
   const replaced = item.range?.replacing || item.range
   assert.equal(doc.getText(replaced), before + after.slice(0, after.length - keep.length))
-  assert.equal(item.insertText, expected)
+  assert.equal(item.insertText, insert)
   const edit = new vscode.WorkspaceEdit()
   edit.replace(doc.uri, replaced, item.insertText)
   assert.ok(await vscode.workspace.applyEdit(edit))
-  assert.equal(doc.getText(), original.slice(0, -before.length - after.length) + expected + keep)
+  assert.equal(doc.getText(), original.slice(0, -before.length - after.length) + insert + keep)
 }
 
 const command = 'heme-us-law.openExample'
@@ -247,6 +247,20 @@ async function checkAuthority() {
   }
   await replace(source, '97 USC section 102', 'See section 102')
   await definition(source, 'section 102 of title 98', target, citation)
+  await append(source, '\nSee § 102(a)(3) and § 101 of title 98.')
+  await definition(source, '§ 102(a)(3)', target, citation)
+  await references(target, citation, source, '§ 102(a)(3)')
+  await hover(source, '§ 102(a)(3)', detail)
+  await append(source, '\nSee § 102(b)\nfor details.')
+  await definition(source, '§ 102(b)', source, heading)
+  await replace(source, 'for details.', 'of title 98.')
+  assert.equal((await ask('Definition', source, '§ 102(b)')).length, 0)
+  await replace(source, '\nof title 98.', '\nfor details.')
+  await definition(source, '§ 102(b)', source, heading)
+  await append(source, '\nThe agency violated\n§ 102. The court agreed.')
+  assert.equal((await ask('Definition', source, '§ 102. The court')).length, 0)
+  await outline(source, [heading])
+  await diagnostics(source)
   await closeUntitled(source)
   await closeUntitled(target)
 }
@@ -377,6 +391,9 @@ exports.run = async function () {
   await complete(us, '§ 1', '01(a)(2).', '§ 102a–2', '(a)(2).')
   await complete(us, '§ 102a-', '. See the map.', '§ 102a–2', '. See the map.')
   await complete(us, '§ ', ' of title 98.', '§ 101', ' of title 98.')
+  await complete(us, '§ ', 'of title 98.', '§ 101', 'of title 98.', '§ 101 ')
+  await complete(us, '§ ', 'and § 101.', '§ 102a–2', 'and § 101.', '§ 102a–2 ')
+  await complete(us, '§ ', 'for details.', '§ 101', 'for details.', '§ 101 ')
 
   await append(us, '\nSee 98 U.S.C. § 101 and § 101(b).\nSee 98 U.S.C.\n§ 101(c).')
   await definition(us, '§ 101(b)', station, '§ 101', '§ 101(b)'.length)

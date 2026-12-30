@@ -129,3 +129,40 @@ test "US completion requeries for alias spellings and accepts a trailing hyphen 
     let .Some(next) = doc.replace(edit.range, edit.new_text, 2) else { assert false; return }
     assert next.text() == "§ 102a–2. Maps\nSee § 102a–2. See another map."
 }
+
+test "Completing a blank section slot preserves the following word and its resolved title" {
+    for pair in [("of title 98.", "§ 201"), ("and § 101.", "§ 101"), ("for details.", "§ 101"), ("étoiles.", "§ 101")] {
+        for prefix in ["See § ", "See §", "See § "] {
+            let s = server()
+            let _ = s.handle(INIT)?
+            let _ = s.handle(READY)?
+            let line = "$prefix${pair.0}"
+            let _ = s.handle(opened("a", "uslaw", "Title 99\n$line\n\n§ 101. Local"))?
+            let _ = s.handle(opened("b", "uslaw", "Title 98\n§ 201. Remote"))?
+            let options = completions_in(s.handle(suggestions(heme.utf16_len(prefix)))?)?
+            assert options.items.len() == 1 && options.items[0].label == pair.1
+            let .Some(edit) = options.items[0].text_edit else { assert false; return }
+            let .Some(doc) = s.documents().get("file:///a") else { assert false; return }
+            let .Some(next) = doc.replace(edit.range, edit.new_text, 2) else { assert false; return }
+            let .Some(actual) = next.line(1) else { assert false; return }
+            std.test.assert_eq_str(line, actual, "See ${pair.1} ${pair.0}")
+            let request = replace_draft("a", 2, next.text())
+            let _ = s.handle(request)?
+            let target = locations_in(s.handle(query("definition", 1, 5))?)?
+            let destination = if pair.1 == "§ 201" { "file:///b" } else { "file:///a" }
+            assert target.len() == 1 && target[0].uri == destination
+        }
+    }
+}
+
+test "Blank slot completion preserves existing space, pinpoints and punctuation without adding another separator" {
+    for tail in [" of this title.", "(a)(1).", ".", ", see the chart.", "", " and § 101."] {
+        let s = server()
+        let _ = s.handle(INIT)?
+        let _ = s.handle(READY)?
+        let _ = s.handle(opened("a", "uslaw", "§ 101. Local\nSee § $tail"))?
+        let options = completions_in(s.handle(suggestions(6))?)?
+        let .Some(edit) = options.items[0].text_edit else { assert false; return }
+        assert edit.new_text == "§ 101"
+    }
+}
