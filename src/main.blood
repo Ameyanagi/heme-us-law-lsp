@@ -31,9 +31,20 @@ priv fn candidates(library: Library, source: str, entry: Entry) -> Vec<heme.Loca
 priv fn definition(mut library: Library, ctx: heme.Context, pos: heme.Position,
     mut _client: heme.Client) -> heme.Answer<heme.GotoResult> {
     let .Some(entry) = selected(library, ctx, pos, .Caret) else { return .Empty }
-    let found = candidates(library, ctx.document.uri(), entry)
-    if found.is_empty() { return .Empty }
-    .Value(.Locations(move found))
+    let links: Vec<heme.LocationLink> = []
+    for outline in library.files.values_view() {
+        if entry.key.starts_with("#") && outline.uri != ctx.document.uri() { continue }
+        let .Some(target_doc) = ctx.workspace.documents.get(outline.uri) else { continue }
+        for hi in 0..outline.headings.len() {
+            let e = outline.entries[outline.headings[hi]]
+            if e.key != entry.key { continue }
+            let link = target_doc.location_link(section_range(target_doc, outline, hi), e.range)
+            link.origin_selection_range = .Some(entry.range)
+            links.push(move link)
+        }
+    }
+    if links.is_empty() { return .Empty }
+    .Value(.Links(move links))
 }
 
 priv fn references(mut library: Library, ctx: heme.Context, params: heme.ReferenceParams,
@@ -53,28 +64,58 @@ priv fn references(mut library: Library, ctx: heme.Context, params: heme.Referen
     .Value(move results)
 }
 
-priv fn heading_text(library: Library, source: str, hit: heme.Location) -> Option<str> {
+// Escape untrusted draft excerpts so Markdown, GFM autolinks and inline
+// HTML syntax in a section caption always render as literal text.
+priv fn escape_markdown(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        match c {
+            '\\' | '`' | '*' | '_' | '{' | '}' | '[' | ']' | '(' | ')' |
+            '#' | '+' | '-' | '.' | '!' | '|' | '~' | '<' | '>' | '&' | ':' | '@' => {
+                out.push("\\")
+                out.push_char(c)
+            },
+            _ => out.push_char(c),
+        }
+    }
+    out
+}
+
+priv fn heading_hover(library: Library, source: str, hit: heme.Location) -> Option<(str, str)> {
     let outline = library.files.get_view(hit.uri)?
     let e = entry_at(outline, hit.range.start, .Token)?
     let .Some(h) = e.heading else { return .None }
     let prefix = if outline.scope.is_empty() { "" } else { "${outline.scope[3..]} U.S.C. " }
     let origin = if hit.uri == source { "This draft" } else { "Another open draft" }
-    .Some("$origin · $prefix${h.label}\n${h.detail}")
+    let text = "$origin · $prefix${h.label}\n${h.detail}"
+    let markdown = "**$prefix${escape_markdown(h.label)}** · $origin\n\n${escape_markdown(h.detail)}"
+    .Some((move text, move markdown))
 }
 
 // Drafts may be excerpts. Explain the search boundary on hover without
 // issuing diagnostics for sections absent from the open drafts.
-priv fn unavailable(library: Library, entry: Entry) -> str {
+priv fn unavailable(library: Library, entry: Entry) -> (str, str) {
     let scope = entry_scope(entry)
     if scope.is_empty() {
-        return "No matching section in this draft. To search another draft, start both drafts with the same Title N header."
+        return (
+            "No matching section in this draft. To search another draft, start both drafts with the same Title N header.",
+            "No matching section in this draft. Start both drafts with the same `Title N` header to search across drafts."
+        )
     }
     for outline in library.files.values_view() {
         if outline.scope == scope {
-            return "No matching section in the open Title ${scope[3..]} drafts. Check the section number and heading format."
+            let num = scope[3..]
+            return (
+                "No matching section in the open Title $num drafts. Check the section number and heading format.",
+                "No matching section in the open **Title $num** drafts. Check the section number and heading format."
+            )
         }
     }
-    "No draft of Title ${scope[3..]} is open. Open a draft starting with “Title ${scope[3..]}”."
+    let num = scope[3..]
+    (
+        "No draft of Title $num is open. Open a draft starting with “Title $num”.",
+        "No draft of **Title $num** is open. Open a draft starting with `Title $num`."
+    )
 }
 
 priv fn hover(mut library: Library, ctx: heme.Context, pos: heme.Position,
@@ -82,19 +123,22 @@ priv fn hover(mut library: Library, ctx: heme.Context, pos: heme.Position,
     let .Some(entry) = selected(library, ctx, pos, .Token) else { return .Empty }
     let found = candidates(library, ctx.document.uri(), entry)
     let count = found.len()
-    let text = if count == 0 {
+    let (text, markdown) = if count == 0 {
         unavailable(library, entry)
     } else if count == 1 {
-        let .Some(preview) = heading_text(library, ctx.document.uri(), found[0]) else { return .Empty }
-        preview
+        let .Some(preview) = heading_hover(library, ctx.document.uri(), found[0]) else { return .Empty }
+        move preview
     } else {
-        "$count matching headings in open drafts. Go to Definition lists all candidates."
+        (
+            "$count matching headings in open drafts. Go to Definition lists all candidates.",
+            "**$count matching headings** in open drafts. Use **Go to Definition** to compare candidates."
+        )
     }
-    .Value(heme.Hover { text, range: .Some(entry.range) })
+    .Value(heme.Hover { text, markdown: .Some(move markdown), range: .Some(entry.range) })
 }
 
-priv fn server() -> heme.Server<Library> {
-    let handlers = heme.Handlers<Library> {
+priv fn handlers() -> heme.Handlers<Library> {
+    heme.Handlers<Library> {
         language_ids: ["uslaw"]
         server_info: .Some(heme.ServerInfo { name: "Heme US Law" })
         analyze: .Some(analyze)
@@ -103,17 +147,36 @@ priv fn server() -> heme.Server<Library> {
         references: .Some(references)
         hover: .Some(hover)
         document_symbols: .Some(symbols)
+        document_symbol_label: .Some("US Code Sections")
         completion: .Some(completion)
         completion_triggers: ["§"]
+        structure: heme.StructureHandlers {
+            document_highlight: .Some(highlight)
+            folding_range: .Some(folds)
+            selection_range: .Some(expand)
+            prepare_call_hierarchy: .Some(prepare_calls)
+            incoming_calls: .Some(incoming_calls)
+            outgoing_calls: .Some(outgoing_calls)
+        }
+        project: heme.ProjectHandlers { workspace_symbols: .Some(find_sections) }
     }
-    heme.Server.new(move Library {}, move handlers)
+}
+
+priv fn server() -> heme.Server<Library> fails { heme.RegistrationError } {
+    heme.Server.checked(move Library {}, move handlers())?
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    let s = server()
-    try { s.serve_stdio()? } catch {
-        _ => {
-            std.sys.Stdio.eprintln("uslawls could not read or write an LSP message.")
+    let made = try server()
+    match move made {
+        .Ok(s) => try { s.serve_stdio()? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("uslawls could not read or write an LSP message.")
+                1
+            },
+        },
+        .Err(e) => {
+            std.sys.Stdio.eprintln("uslawls has an invalid ${e.field} registration. ${e.message}")
             1
         },
     }

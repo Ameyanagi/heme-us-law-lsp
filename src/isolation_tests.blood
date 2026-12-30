@@ -2,7 +2,7 @@ namespace uslawls
 
 test "Only uslaw can join the library, even if another mode sends US-looking text directly" {
     for lang in ["jplaw", "plaintext", "markdown", "USLAW", ""] {
-        let s = server()
+        let s = server()?
         let _ = s.handle(INIT)?
         let _ = s.handle(READY)?
         let local = "Title 99\n§ 1. A section\nSee § 1."
@@ -29,7 +29,7 @@ test "Only uslaw can join the library, even if another mode sends US-looking tex
 }
 
 test "Closing a wrong-mode buffer stays silent even with a uslaw suffix" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     assert s.handle(opened("b.uslaw", "jplaw", "§ 1. Map"))?.is_empty()
@@ -38,7 +38,7 @@ test "Closing a wrong-mode buffer stays silent even with a uslaw suffix" {
 }
 
 test "An explicitly conflicting filename stays out of all providers and peer diagnostics" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let target = "file:///target.uslaw"
     c.open(target, "uslaw", "Title 99\n§ 1. Map")?
     for file in ["file:///draft.jplaw", "file:///draft.JpLaw", "untitled:test.jplaw", "file:///x.jplaw?v=2",
@@ -61,7 +61,7 @@ test "An explicitly conflicting filename stays out of all providers and peer dia
 }
 
 test "Explicit uslaw selection enables neutral filenames and unsaved drafts" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let file = "file:///draft.txt"
     let note = "untitled:Notes"
     c.open(file, "uslaw", "Title 99\n§ 7. Orbit")?

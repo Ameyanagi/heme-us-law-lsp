@@ -39,6 +39,11 @@ batch. Select a skipped or slow tab to load it. No directory is scanned.
   For example, `§ 102a–2. Moon maps`.
 - Hover over `See § 102a-2(a)(1)` to preview the heading. Use
   **Ctrl+Shift+O** for Outline or type `§` for suggestions.
+- Press **Ctrl+T** to search section numbers, titles and captions in all
+  loaded drafts. Use **Show Call Hierarchy** on a heading or citation to
+  trace incoming and outgoing citations across drafts. Sections fold at
+  their headings, and the editor highlights other uses of the section at
+  the caret.
 - Duplicate headings in one draft produce linked warnings. Drafts of
   the same title with overlapping section numbers get one notice each.
   If a target is missing, hover offers guidance.

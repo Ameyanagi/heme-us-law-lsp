@@ -79,7 +79,7 @@ priv fn check_publication(drafts: [ModelDraft], i: u64, enc: heme.Encoding, last
 
 test "Four drafts keep conflict counts, versions and destinations current" (seed: u64, mut t: std.Tape) {
     let enc: heme.Encoding = match seed % 3 { 0 => .Utf16, 1 => .Utf8, _ => .Utf32 }
-    let c = heme.TestClient.with_options(server(), move heme.TestOptions { encoding: enc })?
+    let c = heme.TestClient.with_options(server()?, move heme.TestOptions { encoding: enc })?
     let published = Map.new<str, heme.PublishedDiagnostics>()
     let drafts = [ModelDraft {}, ModelDraft {}, ModelDraft {}, ModelDraft {}]
     for _ in 0..12 {

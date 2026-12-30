@@ -16,6 +16,15 @@ priv fn symbol_range(doc: heme.Document, start: u64, after: u64) -> heme.Range {
     heme.Range { start: first, end }
 }
 
+// The outline, folds and expanded selections agree on where the section
+// under each heading ends.
+priv fn section_range(doc: heme.Document, outline: Outline, i: u64) -> heme.Range {
+    let after = if i + 1 < outline.headings.len() {
+        outline.entries[outline.headings[i + 1]].range.start.line
+    } else { doc.line_count() }
+    symbol_range(doc, outline.entries[outline.headings[i]].range.start.line, after)
+}
+
 priv fn symbols(mut library: Library, ctx: heme.Context, mut _client: heme.Client) -> heme.Answer<Vec<heme.DocumentSymbol>> {
     let doc = ctx.document
     let .Some(outline) = library.files.get_view(doc.uri()) else { return .Empty }
@@ -23,13 +32,69 @@ priv fn symbols(mut library: Library, ctx: heme.Context, mut _client: heme.Clien
     for i in 0..outline.headings.len() {
         let e = outline.entries[outline.headings[i]]
         let .Some(heading) = e.heading else { continue }
-        let after = if i + 1 < outline.headings.len() {
-            outline.entries[outline.headings[i + 1]].range.start.line
-        } else { doc.line_count() }
         results.push(heme.DocumentSymbol {
             name: heading.label.clone(), detail: .Some(heading.detail.clone()), kind: .Module
-            range: symbol_range(doc, e.range.start.line, after), selection_range: e.range
+            range: section_range(doc, outline, i), selection_range: e.range
         })
+    }
+    .Value(move results)
+}
+
+// Preserve the user's dash spelling when a query normalized dashes so
+// client-side fuzzy filters accept the returned display name.
+priv fn query_id(query: str, id: str) -> str {
+    if query.contains("‑") { return id.replace("-", "‑") }
+    if query.contains("–") { return id.replace("-", "–") }
+    id.clone()
+}
+
+// Editors filter the answer again by name (for example VS Code's fuzzy
+// scorer), so pick a display name that matches the user's query when a draft
+// uses an en dash, omits the space after §, or the user filters by title.
+priv fn match_section_name(params: heme.WorkspaceSymbolParams, plain: heme.WorkspaceSymbolParams,
+    scope: str, id: str, heading: Heading) -> Option<str> {
+    let raw = "${heading.label}. ${heading.detail}"
+    if params.matches(raw) { return .Some(move raw) }
+    let ascii = "§ $id. ${heading.detail}"
+    if params.matches(ascii) { return .Some(move ascii) }
+    if !scope.is_empty() {
+        let num = scope[3..]
+        let titled_raw = "Title $num $raw"
+        if params.matches(titled_raw) { return .Some(move titled_raw) }
+        let titled_ascii = "Title $num $ascii"
+        if params.matches(titled_ascii) { return .Some(move titled_ascii) }
+        let usc_ascii = "$num U.S.C. $ascii"
+        if params.matches(usc_ascii) { return .Some(move usc_ascii) }
+        let display = "§ ${query_id(params.query, id)}. ${heading.detail}"
+        if plain.matches(ascii) { return .Some(move display) }
+        if plain.matches(titled_ascii) { return .Some("Title $num $display") }
+        if plain.matches(usc_ascii) { return .Some("$num U.S.C. $display") }
+        return .None
+    }
+    if plain.matches(ascii) { return .Some("§ ${query_id(params.query, id)}. ${heading.detail}") }
+    .None
+}
+
+priv fn find_sections(mut library: Library, _workspace: heme.Workspace, params: heme.WorkspaceSymbolParams,
+    mut _client: heme.Client) -> heme.Answer<Vec<heme.WorkspaceSymbol>> {
+    let plain = heme.WorkspaceSymbolParams { query: ascii_hyphens(params.query) }
+    let results: Vec<heme.WorkspaceSymbol> = []
+    for outline in library.files.values_view() {
+        for i in outline.headings {
+            let e = outline.entries[i]
+            let .Some(heading) = e.heading else { continue }
+            let id = e.key[outline.scope.len() + 1..]
+            let .Some(name) = match_section_name(params, plain, outline.scope, id, heading) else { continue }
+            let location = heme.Location { uri: outline.uri.clone(), range: e.range }
+            let symbol = heme.WorkspaceSymbol.at(move name, .Module, move location)
+            symbol.container = .Some(if outline.scope.is_empty() {
+                "§ $id"
+            } else {
+                let num = outline.scope[3..]
+                "Title $num · $num U.S.C. § $id"
+            })
+            results.push(move symbol)
+        }
     }
     .Value(move results)
 }

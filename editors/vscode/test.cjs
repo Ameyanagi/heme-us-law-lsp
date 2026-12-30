@@ -26,8 +26,12 @@ async function definition(doc, fragment, target, expected, offset = 0) {
   const matches = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', doc.uri, point)
   assert.equal(matches.length, 1, fragment)
   const hit = matches[0]
-  assert.equal((hit.targetUri || hit.uri).toString(), target.uri.toString())
-  assert.equal(target.getText(hit.targetSelectionRange || hit.range), expected)
+  assert.ok(hit.targetUri && hit.targetRange && hit.targetSelectionRange && hit.originSelectionRange,
+    'expected LocationLink from definition provider')
+  assert.equal(doc.getText(hit.originSelectionRange), fragment)
+  assert.equal(hit.targetUri.toString(), target.uri.toString())
+  assert.equal(target.getText(hit.targetSelectionRange), expected)
+  assert.ok(hit.targetRange.contains(hit.targetSelectionRange))
 }
 
 async function hover(doc, fragment, expected) {
@@ -47,6 +51,68 @@ async function outline(doc, labels) {
   const symbols = (await ask('DocumentSymbol', doc)) ?? []
   assert.deepEqual(symbols.map(s => s.name), labels)
   assert.deepEqual(symbols.map(s => doc.getText(s.selectionRange)), labels)
+}
+
+// Exercise the structure providers through the editor's own commands, which
+// convert the server's ranges and drop anything VS Code cannot display.
+async function structure(doc, target) {
+  const run = (name, ...args) => vscode.commands.executeCommand('vscode.execute' + name, ...args)
+  const citation = '§ 102a-2(a)(1)'
+  const point = at(doc, citation)
+  const { Read, Write } = vscode.DocumentHighlightKind
+  const marks = await run('DocumentHighlights', doc.uri, point)
+  assert.deepEqual(marks.map(m => [doc.getText(m.range), m.kind]), [[citation, Read], ['§ 102a–2', Write]])
+
+  const folds = await run('FoldingRangeProvider', doc.uri)
+  assert.deepEqual(folds.map(f => [f.start, f.end]), [[2, 3], [5, 6]])
+
+  // The editor can add its own word and bracket steps between these.
+  const [selection] = await run('SelectionRangeProvider', doc.uri, [point])
+  const steps = []
+  for (let step = selection; step; step = step.parent) steps.push(doc.getText(step.range))
+  const lines = doc.getText().split('\n')
+  const expected = [citation, lines[3], lines.slice(2, 4).join('\n'), doc.getText()]
+  assert.deepEqual(steps.filter(step => expected.includes(step)), expected)
+
+  const symbols = (await run('WorkspaceSymbolProvider', 'comet')).filter(s => s.containerName === 'Title 98 · 98 U.S.C. § 101')
+  assert.deepEqual(symbols.map(s => s.name), ['§ 101. Comet log'])
+  assert.equal(symbols[0].location.uri.toString(), target.uri.toString())
+  assert.equal(target.getText(symbols[0].location.range), '§ 101')
+
+  const ascii = (await run('WorkspaceSymbolProvider', '102a-2')).filter(s => s.containerName === 'Title 99 · 99 U.S.C. § 102a-2')
+  assert.deepEqual(ascii.map(s => s.name), ['§ 102a-2. Moon maps'])
+  const nbh = (await run('WorkspaceSymbolProvider', '102a‑2')).filter(s => s.containerName === 'Title 99 · 99 U.S.C. § 102a-2')
+  assert.deepEqual(nbh.map(s => s.name), ['§ 102a‑2. Moon maps'])
+  const titled = (await run('WorkspaceSymbolProvider', 'Title 98')).filter(s => s.containerName === 'Title 98 · 98 U.S.C. § 101')
+  assert.deepEqual(titled.map(s => s.name), ['Title 98 § 101. Comet log'])
+
+  const prepared = await vscode.commands.executeCommand('vscode.prepareCallHierarchy', doc.uri, at(doc, '98 U.S.C. § 101'))
+  assert.equal(prepared.length, 1)
+  const station101 = prepared[0]
+  assert.equal(station101.uri.toString(), target.uri.toString())
+  assert.equal(station101.name, '§ 101')
+  assert.equal(station101.detail, 'Title 98 · Comet log')
+  assert.equal(target.getText(station101.selectionRange), '§ 101')
+  assert.ok(station101.range.contains(station101.selectionRange))
+
+  const incoming = await vscode.commands.executeCommand('vscode.provideIncomingCalls', station101)
+  assert.equal(incoming.length, 1)
+  assert.equal(incoming[0].from.uri.toString(), doc.uri.toString())
+  assert.equal(incoming[0].from.name, '§ 101')
+  assert.deepEqual(incoming[0].fromRanges.map(r => doc.getText(r)), ['98 U.S.C. § 101'])
+
+  const outgoing = await vscode.commands.executeCommand('vscode.provideOutgoingCalls', station101)
+  assert.deepEqual(outgoing.map(c => [c.to.uri.toString(), c.to.name, c.fromRanges.map(r => target.getText(r))]), [
+    [doc.uri.toString(), '§ 102a–2', ['99 U.S.C. 102a-2']],
+    [doc.uri.toString(), '§ 101', ['99 U. S. C. § 101']]
+  ])
+
+  const [obs101] = await vscode.commands.executeCommand('vscode.prepareCallHierarchy', doc.uri, at(doc, '§ 101'))
+  const obsOut = await vscode.commands.executeCommand('vscode.provideOutgoingCalls', obs101)
+  assert.deepEqual(obsOut.map(c => [c.to.uri.toString(), c.to.name]), [
+    [doc.uri.toString(), '§ 102a–2'],
+    [target.uri.toString(), '§ 101']
+  ])
 }
 
 async function diagnostics(doc, code, expected, ready = () => true) {
@@ -74,6 +140,8 @@ async function append(doc, suffix) {
   assert.ok(await vscode.workspace.applyEdit(edit))
 }
 
+const labelText = item => typeof item.label === 'string' ? item.label : item.label.label
+
 // Apply the provider's exact edit inside VS Code and check the entire
 // document, including the suffix after a cursor in the middle of a token.
 async function complete(doc, before, after, expected, keep = '', insert = expected) {
@@ -81,8 +149,12 @@ async function complete(doc, before, after, expected, keep = '', insert = expect
   const original = doc.getText()
   const cursor = doc.positionAt(original.length - after.length)
   const result = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, cursor)
-  const item = result.items.find(i => i.label === expected)
+  const item = result.items.find(i => labelText(i) === expected)
   assert.ok(item, `No completion for ${expected}`)
+  if (typeof item.label === 'object') {
+    assert.ok(typeof item.label.detail === 'string' && item.label.detail.startsWith('. '))
+    assert.ok(typeof item.label.description === 'string' && item.label.description.startsWith('Title '))
+  }
   const replaced = item.range?.replacing || item.range
   assert.equal(doc.getText(replaced), before + after.slice(0, after.length - keep.length))
   assert.equal(item.insertText, insert)
@@ -239,8 +311,8 @@ async function checkAuthority() {
     await references(target, citation, source, citation)
     await hover(source, citation, detail)
     const items = await suggestions()
-    assert.ok(items.some(item => item.label === citation && item.detail === detail))
-    assert.ok(items.every(item => item.label !== heading))
+    assert.ok(items.some(item => labelText(item) === citation && item.detail === detail))
+    assert.ok(items.every(item => labelText(item) !== heading))
   }
   await replace(source, prefix, rejected)
   assert.equal((await ask('Definition', source, citation)).length, 0)
@@ -389,22 +461,27 @@ async function checkBarrier(extension, source, peer) {
     assert.deepEqual(opened, [], 'recheck tab membership before opening')
 
     // A different active source in the same group and project needs the
-    // same pending companion. All four requests must wait for it.
+    // same pending companion. Every wrapped request must wait for it.
     group.tabs.push(target)
     changes.fire({ opened: [target] })
     const ready = prepare()
     window.activeTextEditor = { document: peer }
     group.activeTab = group.tabs[1]
     focus.fire(window.activeTextEditor)
-    const requests = Object.values(middleware).map(provide =>
-      provide(peer, { isCancellationRequested: false }, () => opened.slice()))
+    const token = { isCancellationRequested: false }
+    const requests = Object.entries(middleware).map(([name, provide]) => name === 'provideWorkspaceSymbols'
+      ? provide('comet', token, () => opened.slice())
+      : provide(peer, token, () => opened.slice()))
     const cancelled = middleware.provideDefinition(peer, cancel.token, () => assert.fail('cancelled request sent'))
+    const cancelledWs = middleware.provideWorkspaceSymbols('comet', cancel.token,
+      () => assert.fail('cancelled workspace symbol request sent'))
     cancel.cancel()
     await ready
     const results = await Promise.all(requests)
-    assert.equal(results.length, 4)
+    assert.equal(results.length, 6)
     for (const result of results) assert.deepEqual(result, [target.input.uri.fsPath])
     assert.equal(await cancelled, undefined)
+    assert.equal(await cancelledWs, undefined)
     focus.fire(window.activeTextEditor)
     await prepare()
     assert.equal(opened.length, 1, 'refocus cannot renew the budget')
@@ -596,6 +673,7 @@ exports.run = async function () {
   await hover(us, '§ 102a-2(a)(1)', 'Moon maps')
   await references(us, '§ 102a–2', station, '99 U.S.C. 102a-2')
   await outline(us, ['§ 101', '§ 102a–2'])
+  await structure(us, station)
   await definition(station, '99 U. S. C. § 101', us, '§ 101')
   assert.equal((await ask('Definition', station, '§ 101 stays')).length, 0)
 

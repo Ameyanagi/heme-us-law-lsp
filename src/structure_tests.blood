@@ -1,0 +1,432 @@
+namespace uslawls
+
+priv const EVERY_ENCODING: [heme.Encoding; 3] = [.Utf8, .Utf16, .Utf32]
+
+priv fn editor(enc: heme.Encoding, profile: heme.TestProfile) -> heme.TestClient<Library>
+    fails { heme.RegistrationError, heme.TestError } {
+    heme.TestClient.with_options(server()?, move heme.TestOptions { encoding: enc, profile })?
+}
+
+// Read a range back from the server's own snapshot, so an offset in the
+// wrong units selects the wrong words instead of passing unnoticed.
+priv fn text_at(c: heme.TestClient<Library>, uri: str, range: heme.Range) -> str {
+    let .Some(doc) = c.workspace().documents.get(uri) else { return "missing document" }
+    let .Some(start) = doc.offset_at(range.start) else { return "invalid start" }
+    let .Some(end) = doc.offset_at(range.end) else { return "invalid end" }
+    doc.text()[start..end].clone()
+}
+
+// List each occurrence as "W" or "R" with its line and exact text.
+priv fn marks(mut c: heme.TestClient<Library>, uri: str, at: heme.Position) -> str fails { heme.TestError } {
+    let .Some(found) = c.document_highlight(uri, at)? else { return "none" }
+    let out = ""
+    for hit in found {
+        let kind = match hit.kind { .Some(.Write) => "W", .Some(.Read) => "R", _ => "?" }
+        if !out.is_empty() { out.push("; ") }
+        let part = text_at(c, uri, hit.range)
+        out.push("$kind${hit.range.start.line} $part")
+    }
+    out
+}
+
+priv fn fold_lines(folds: [heme.FoldingRange]) -> str {
+    let out = ""
+    for fold in folds {
+        if !out.is_empty() { out.push(" ") }
+        out.push("${fold.start_line}-${fold.end_line}")
+    }
+    out
+}
+
+// Every step from the caret outwards, separated by a bar.
+priv fn steps(c: heme.TestClient<Library>, uri: str, item: heme.SelectionRange) -> str {
+    let out = text_at(c, uri, item.range)
+    for parent in item.parents {
+        let part = text_at(c, uri, parent)
+        out.push("|$part")
+    }
+    out
+}
+
+test "Highlights mark headings as writes and citations as reads in every encoding" {
+    let uri = "untitled:draft"
+    let text = "Title 99\n§ 102a–2. Maps\n🪐 See § 102a-2(a)(1), 99 USC 102a‑2 and 98 USC § 102a-2.\nsection 102a-2 of this title\n§ 102b. Other"
+    let local = "W1 § 102a–2; R2 § 102a-2(a)(1); R2 99 USC 102a‑2; R3 section 102a-2 of this title"
+    for enc in EVERY_ENCODING {
+        for profile in [heme.TestProfile.Minimal, .Standard, .Modern] {
+            let c = editor(enc, profile)?
+            c.open(uri, "uslaw", text)?
+            for part in ["§ 102a–2", "§ 102a-2(a)(1)", "99 USC 102a‑2", "section 102a-2 of this title"] {
+                let span = c.find(uri, part)?
+                std.test.assert_eq_str(part, marks(mut c, uri, span.start)?, local)
+                std.test.assert_eq_str("caret after $part", marks(mut c, uri, span.end)?, local)
+            }
+            // A target outside the open drafts still has occurrences here.
+            let foreign = c.find(uri, "98 USC § 102a-2")?
+            assert marks(mut c, uri, foreign.start)? == "R2 98 USC § 102a-2"
+            assert marks(mut c, uri, pos(2, 0))? == "none"
+            assert marks(mut c, uri, pos(0, 0))? == "none"
+            c.shutdown()?
+        }
+    }
+}
+
+test "Highlights keep unnamed, titled and conflicting citations apart" {
+    let c = editor(.Utf16, .Standard)?
+    let uri = "untitled:unnamed"
+    let peer = "untitled:peer"
+    c.open(peer, "uslaw", "Title 98\n§ 7. Peer\nSee § 7.")?
+    c.open(uri, "uslaw", "§ 7. Local\n§ 7. Again\nSee § 7.\nSee 98 USC § 7.\n97 USC section 7 of title 98.\nUCC § 7.")?
+    assert marks(mut c, uri, pos(2, 5))? == "W0 § 7; W1 § 7; R2 § 7"
+    assert marks(mut c, uri, pos(3, 5))? == "R3 98 USC § 7"
+    for line in [4u64, 5] { assert marks(mut c, uri, pos(line, 5))? == "none" }
+    assert marks(mut c, peer, pos(1, 0))? == "W1 § 7; R2 § 7"
+    // Naming the draft merges the local and explicit citations.
+    c.replace(uri, "Title 98\n§ 7. Local\nSee § 7 and 98 USC § 7.")?
+    assert marks(mut c, uri, pos(1, 3))? == "W1 § 7; R2 § 7; R2 98 USC § 7"
+    c.shutdown()?
+}
+
+test "Folds run from each heading to the last line with text" {
+    let uri = "untitled:draft"
+    let c = editor(.Utf16, .Standard)?
+    let text = "Title 99\n\nScope note.\n\n§ 1. Stars\r\n(a) 🪐\r\n\n(b) Sky\n \t \n\n§ 2. Alone\n\n§ 1. Stars\nLast\n\n"
+    c.open(uri, "uslaw", text)?
+    let folds = c.folding_range(uri)?.get()?
+    assert fold_lines(folds) == "4-7 12-13"
+    for fold in folds {
+        assert fold.start_character.is_none() && fold.end_character.is_none() && fold.kind.is_none()
+    }
+    for empty in ["", "\n\n", "Title 99", "§ 1. Alone", "Prose\nwithout a heading\n"] {
+        c.replace(uri, empty)?
+        std.test.assert_msg(c.folding_range(uri)?.get()?.is_empty(), empty)
+    }
+    c.shutdown()?
+}
+
+@derive(Copy, std.Json)
+priv struct FoldCaps {
+    @std.Json(rename: "foldingRange") folding: FoldOptions
+}
+
+@derive(Copy, std.Json)
+priv struct FoldOptions {
+    @std.Json(rename: "rangeLimit") limit: u64
+    @std.Json(rename: "lineFoldingOnly") lines: bool
+}
+
+test "Folds respect the editor's limit and whole-line folding" {
+    let uri = "untitled:draft"
+    let text = "§ 1. One line\n§ 2. Two\nText.\n§ 3. Three\nText.\n§ 4. Four\nText."
+    for lines in [false, true] {
+        for row in [(0u64, ""), (1, "1-2"), (2, "1-2 3-4"), (3, "1-2 3-4 5-6"), (5000, "1-2 3-4 5-6")] {
+            let options = heme.TestOptions { profile: .Minimal }
+            let caps = FoldCaps { folding: FoldOptions { limit: row.0, lines } }
+            options.patch_capability_group(.TextDocument, caps)?
+            let c = heme.TestClient.with_options(server()?, move options)?
+            c.open(uri, "uslaw", text)?
+            let folds = c.folding_range(uri)?.get()?
+            std.test.assert_eq_str("limit ${row.0}", fold_lines(folds), row.1)
+            c.shutdown()?
+        }
+    }
+}
+
+test "Selections grow from a citation to its line, section and draft in every encoding" {
+    let uri = "untitled:draft"
+    let line = "🪐 See § 1(a) and 98 USC § 2."
+    let section = "§ 1. Stars\r\n$line\r\n(b) 𝛼 text"
+    let text = "Title 99\r\n$section\r\n\r\n§ 2. Sky"
+    for enc in EVERY_ENCODING {
+        let c = editor(enc, .Modern)?
+        c.open(uri, "uslaw", text)?
+        let cite = c.find(uri, "§ 1(a)")?
+        let prose = c.find(uri, "𝛼 text")?
+        let heading = c.find(uri, "§ 1.")?
+        let title = c.find(uri, "Title 99")?
+        let sky = c.find(uri, "§ 2. Sky")?
+        // Repeated and descending carets keep the order of the request.
+        let points = [prose.start, cite.end, cite.start, heading.start, title.start, cite.start, pos(4, 0), sky.end]
+        let items = c.selection_range(uri, points)?.get()?
+        let wanted = [
+            "|(b) 𝛼 text|$section|$text", "§ 1(a)|$line|$section|$text", "§ 1(a)|$line|$section|$text",
+            "§ 1|§ 1. Stars|$section|$text", "|Title 99|$text", "§ 1(a)|$line|$section|$text",
+            "|$text", "|§ 2. Sky|$text"
+        ]
+        assert items.len() == wanted.len()
+        for i in 0..items.len() {
+            std.test.assert_eq_str("caret $i in ${enc.name()}", steps(c, uri, items[i]), wanted[i])
+            assert items[i].range.touches(points[i]) && items[i].parents.len() < heme.MAX_SELECTION_PARENTS
+        }
+        c.shutdown()?
+    }
+}
+
+test "Selections stay valid in empty drafts and after a byte order mark" {
+    let uri = "untitled:draft"
+    for profile in [heme.TestProfile.Minimal, .Standard, .Modern] {
+        let c = editor(.Utf16, profile)?
+        c.open(uri, "uslaw", "")?
+        assert c.selection_range(uri, [])?.get()?.is_empty()
+        let items = c.selection_range(uri, [pos(0, 0), pos(0, 0)])?.get()?
+        assert items.len() == 2 && items[0].parents.is_empty() && items[1] == items[0]
+        assert marks(mut c, uri, pos(0, 0))? == "none"
+        assert c.folding_range(uri)?.get()?.is_empty()
+        let text = "\u{feff}§ 1. Star\nSee § 1."
+        c.replace(uri, text)?
+        let marked = c.selection_range(uri, [pos(0, 1), pos(0, 0)])?.get()?
+        std.test.assert_eq_str("heading", steps(c, uri, marked[0]), "§ 1|\u{feff}§ 1. Star|$text")
+        std.test.assert_eq_str("mark", steps(c, uri, marked[1]), "|\u{feff}§ 1. Star|$text")
+        c.shutdown()?
+    }
+}
+
+@derive(std.Json)
+priv struct CallSummary {
+    uri: str
+    name: str
+    detail: Option<str>
+    range: heme.Range
+    selection: heme.Range
+    sites: Vec<heme.Range> = []
+}
+
+priv fn summarize_item(item: heme.HierarchyItem, sites: Vec<heme.Range> = []) -> CallSummary {
+    CallSummary {
+        uri: item.uri.clone(), name: item.name.clone(), detail: item.detail.clone()
+        range: item.range, selection: item.selection_range, sites: sites.clone()
+    }
+}
+
+@derive(std.Json)
+priv struct Answers {
+    marks: Vec<Option<Vec<heme.DocumentHighlight>>>
+    folds: Option<Vec<heme.FoldingRange>>
+    selections: Option<Vec<heme.SelectionRange>>
+    outline: Option<Vec<heme.DocumentSymbol>>
+    found: Option<Vec<heme.WorkspaceSymbol>>
+    defs: Vec<Option<heme.GotoResult>>
+    hovers: Vec<Option<heme.HoverResult>>
+    refs: Vec<Option<Vec<heme.Location>>>
+    prepared: Vec<Vec<CallSummary>>
+    incoming: Vec<Vec<CallSummary>>
+    outgoing: Vec<Vec<CallSummary>>
+}
+
+// Expand from every character in one request. Per-point providers run at
+// every section sign, comparing incremental edits with a fresh open.
+priv fn answers(mut c: heme.TestClient<Library>, uri: str) -> Answers fails { heme.TestError } {
+    let points: Vec<heme.Position> = []
+    let signs: Vec<heme.Position> = []
+    if c.workspace().documents.get(uri) is .Some(doc) {
+        let at = 0u64
+        while at < doc.text().len() {
+            if doc.position_at(at) is .Some(point) {
+                points.push(point)
+                if doc.text().matches_at(at, "§") { signs.push(point) }
+            }
+            at += std.text.decode_char(doc.text(), at).len
+        }
+    }
+    let marks: Vec<Option<Vec<heme.DocumentHighlight>>> = []
+    let defs: Vec<Option<heme.GotoResult>> = []
+    let hovers: Vec<Option<heme.HoverResult>> = []
+    let refs: Vec<Option<Vec<heme.Location>>> = []
+    let prepared: Vec<Vec<CallSummary>> = []
+    let incoming: Vec<Vec<CallSummary>> = []
+    let outgoing: Vec<Vec<CallSummary>> = []
+    for point in signs {
+        marks.push(c.document_highlight(uri, point)?)
+        defs.push(c.definition(uri, point)?)
+        hovers.push(c.hover(uri, point)?)
+        refs.push(c.references(uri, position: point, include_declaration: true)?)
+        let prep: Vec<CallSummary> = []
+        let inc: Vec<CallSummary> = []
+        let out: Vec<CallSummary> = []
+        if c.prepare_call_hierarchy(uri, point)? is .Some(items) {
+            for item in items {
+                if c.incoming_calls(item)? is .Some(callers) {
+                    for edge in callers { inc.push(summarize_item(edge.caller, edge.from_ranges)) }
+                }
+                if c.outgoing_calls(item)? is .Some(callees) {
+                    for edge in callees { out.push(summarize_item(edge.callee, edge.from_ranges)) }
+                }
+                prep.push(summarize_item(item))
+            }
+        }
+        prepared.push(move prep)
+        incoming.push(move inc)
+        outgoing.push(move out)
+    }
+    Answers {
+        marks, folds: c.folding_range(uri)?, selections: c.selection_range(uri, points)?
+        outline: c.symbols(uri)?, found: c.workspace_symbols("")?
+        defs, hovers, refs, prepared, incoming, outgoing
+    }
+}
+
+// find requires a unique match, so replacing every occurrence in the
+// expected text describes the same edit without using the server's text.
+priv fn edit_and_compare(mut live: heme.TestClient<Library>, enc: heme.Encoding, mut text: str, old: str, new: str)
+    fails { heme.RegistrationError, heme.TestError } {
+    let uri = "untitled:draft"
+    let range = live.find(uri, old)?
+    live.change(uri, move [heme.TextEdit { range, new_text: new.clone() }])?
+    text = text.replace(old, new)
+    live.check_rebuild(editor(enc, .Modern)?, uri, text, answers)?
+}
+
+priv fn check_edits(enc: heme.Encoding, edits: [(str, str)], sections: u64)
+    needs { std.test.Asserts } fails { heme.RegistrationError, heme.TestError } {
+    let live = editor(enc, .Modern)?
+    let text = "Title 99\r\n§ 1. Star\r\nSee § 1.\r\n\r\n§ 2. Sky\nText"
+    live.open("untitled:draft", "uslaw", text)?
+    for edit in edits { edit_and_compare(mut live, enc, mut text, edit.0, edit.1)? }
+    let symbols = live.symbols("untitled:draft")?
+    assert symbols is .Some(found) && found.len() == sections
+    live.shutdown()?
+}
+
+// These edits keep every heading key, so the server patches its index in
+// place. One test per encoding stays within the VM's step budget.
+priv const PATCHES: [(str, str); 3] = [
+    ("See § 1.", "🪐 See § 2 and § 1."), ("Text", "Text\nSee § 2.\n\n"), ("Star\r\n", "Star\r\n\r\nNote.\r\n")
+]
+
+test "Structure after patched edits equals a clean open in UTF-8" { check_edits(.Utf8, PATCHES, 2)? }
+test "Structure after patched edits equals a clean open in UTF-16" { check_edits(.Utf16, PATCHES, 2)? }
+test "Structure after patched edits equals a clean open in UTF-32" { check_edits(.Utf32, PATCHES, 2)? }
+
+// A new heading key or title forces a rebuild. The last edit turns the
+// first heading into a plain citation.
+priv const REBUILDS: [(str, str); 3] = [
+    ("§ 2. Sky", "🪐\n§ 3. Sky"), ("Title 99", "Title 98"), ("§ 1. Star", "§ 1 Star")
+]
+
+test "Structure after rebuilt edits equals a clean open in UTF-8" { check_edits(.Utf8, REBUILDS, 1)? }
+test "Structure after rebuilt edits equals a clean open in UTF-16" { check_edits(.Utf16, REBUILDS, 1)? }
+test "Structure after rebuilt edits equals a clean open in UTF-32" { check_edits(.Utf32, REBUILDS, 1)? }
+
+test "Call hierarchy traces citations across drafts, groups sites and isolates local keys" {
+    let obs = "untitled:obs"
+    let sta = "untitled:sta"
+    let loc = "untitled:local"
+    let obs_text = "Title 99\n§ 101. Public viewing\n🪐 Check § 102a-2(a)(1), § 102a-2(b) and 98 U.S.C. § 101.\n\n§ 102a–2. Moon maps\n(a) Follows section 101 of this title.\n"
+    let sta_text = "Title 98\n§ 101. Comet log\nSee 99 U.S.C. 102a-2 and 99 U. S. C. § 101.\nSee 97 U.S.C. § 500."
+    let loc_text = "§ 101. Local only\nSee § 101 and 98 U.S.C. § 101."
+    for enc in EVERY_ENCODING {
+        let c = editor(enc, .Modern)?
+        c.open(obs, "uslaw", obs_text)?
+        c.open(sta, "uslaw", sta_text)?
+        c.open(loc, "uslaw", loc_text)?
+
+        // Prepare from a cross-title citation resolves to the target heading.
+        let cite_sta = c.find(obs, "98 U.S.C. § 101")?
+        let sta_items = c.prepare_call_hierarchy(obs, cite_sta.start)?.get()?
+        assert sta_items.len() == 1
+        let sta101 = sta_items[0]
+        assert sta101.uri == sta && sta101.name == "§ 101"
+        assert sta101.detail == .Some("Title 98 · Comet log")
+        assert text_at(c, sta, sta101.selection_range) == "§ 101"
+        assert text_at(c, sta, sta101.range) == "§ 101. Comet log\nSee 99 U.S.C. 102a-2 and 99 U. S. C. § 101.\nSee 97 U.S.C. § 500."
+
+        // Incoming calls to station § 101 come from observatory § 101 and local § 101.
+        let inc = c.incoming_calls(sta101)?.get()?
+        assert inc.len() == 2
+        assert inc[0].caller.uri == obs && inc[0].caller.name == "§ 101"
+        assert inc[0].from_ranges.len() == 1 && text_at(c, obs, inc[0].from_ranges[0]) == "98 U.S.C. § 101"
+        assert inc[1].caller.uri == loc && inc[1].caller.name == "§ 101"
+        assert inc[1].from_ranges.len() == 1 && text_at(c, loc, inc[1].from_ranges[0]) == "98 U.S.C. § 101"
+
+        // Outgoing calls from station § 101 reach observatory § 102a–2 and § 101;
+        // unresolved 97 U.S.C. § 500 is skipped cleanly.
+        let out = c.outgoing_calls(sta101)?.get()?
+        assert out.len() == 2
+        assert out[0].callee.uri == obs && out[0].callee.name == "§ 102a–2"
+        assert out[0].from_ranges.len() == 1 && text_at(c, sta, out[0].from_ranges[0]) == "99 U.S.C. 102a-2"
+        assert out[1].callee.uri == obs && out[1].callee.name == "§ 101"
+        assert out[1].from_ranges.len() == 1 && text_at(c, sta, out[1].from_ranges[0]) == "99 U. S. C. § 101"
+
+        // Recursive outgoing traversal from returned callee groups two citations to § 102a–2.
+        let obs_out = c.outgoing_calls(out[1].callee)?.get()?
+        assert obs_out.len() == 2
+        assert obs_out[0].callee.uri == obs && obs_out[0].callee.name == "§ 102a–2"
+        assert obs_out[0].from_ranges.len() == 2
+        assert text_at(c, obs, obs_out[0].from_ranges[0]) == "§ 102a-2(a)(1)"
+        assert text_at(c, obs, obs_out[0].from_ranges[1]) == "§ 102a-2(b)"
+        assert obs_out[1].callee.uri == sta && obs_out[1].callee.name == "§ 101"
+
+        // Local '#' key stays strictly within its own unnamed draft (self-citation only).
+        let loc_items = c.prepare_call_hierarchy(loc, c.find(loc, "§ 101. Local")?.start)?.get()?
+        assert loc_items.len() == 1 && loc_items[0].detail == .Some("Local only")
+        let loc_inc = c.incoming_calls(loc_items[0])?.get()?
+        assert loc_inc.len() == 1 && loc_inc[0].caller.uri == loc
+        assert text_at(c, loc, loc_inc[0].from_ranges[0]) == "§ 101"
+        let loc_out = c.outgoing_calls(loc_items[0])?.get()?
+        assert loc_out.len() == 2 && loc_out[0].callee.uri == loc && loc_out[1].callee.uri == sta
+
+        // Non-citation and unresolved citations return null.
+        assert c.prepare_call_hierarchy(obs, pos(0, 0))?.is_none()
+        assert c.prepare_call_hierarchy(sta, c.find(sta, "97 U.S.C. § 500")?.start)?.is_none()
+        c.shutdown()?
+    }
+}
+
+test "Call hierarchy handles duplicate headings and rejects stale, edited, closed and reserved items safely" {
+    let c = editor(.Utf16, .Standard)?
+    let a = "untitled:a"
+    let b = "untitled:b"
+    let jp = "file:///draft.jplaw"
+    c.open(a, "uslaw", "Title 99\n§ 101. First\nSee § 102.\n§ 101. Second\nSee § 101.")?
+    c.open(b, "uslaw", "Title 99\n§ 102. Target\nSee § 101.")?
+    c.open(jp, "uslaw", "Title 99\n§ 101. Reserved\nSee § 102.")?
+
+    // Reserved .jplaw draft never prepares or participates in call hierarchy.
+    assert c.prepare_call_hierarchy(jp, pos(1, 1))?.is_none()
+
+    // Preparing on a specific duplicate heading returns only that heading.
+    let first = c.prepare_call_hierarchy(a, pos(1, 1))?.get()?
+    assert first.len() == 1 && first[0].detail == .Some("Title 99 · First")
+    let first_out = c.outgoing_calls(first[0])?.get()?
+    assert first_out.len() == 1 && first_out[0].callee.uri == b
+
+    // Preparing on a citation to duplicate headings returns all matching headings.
+    let all = c.prepare_call_hierarchy(b, c.find(b, "§ 101")?.start)?.get()?
+    assert all.len() == 2 && all[0].uri == a && all[1].uri == a
+
+    // Missing or tampered data/ranges safely return null (never -32603).
+    let no_data = heme.HierarchyItem.new("§ 101", .Module, heme.Location { uri: a.clone(), range: first[0].range },
+        first[0].selection_range)
+    assert c.incoming_calls(no_data)?.is_none()
+    assert c.outgoing_calls(no_data)?.is_none()
+
+    let bad_data = no_data.clone()
+    bad_data.set_data("wrong")
+    assert c.incoming_calls(bad_data)?.is_none()
+    assert c.outgoing_calls(bad_data)?.is_none()
+
+    let reserved_item = heme.HierarchyItem.new("§ 101", .Module,
+        heme.Location { uri: jp.clone(), range: heme.Range { start: pos(1, 0), end: pos(1, 15) } },
+        heme.Range { start: pos(1, 0), end: pos(1, 5) })
+    assert c.incoming_calls(reserved_item)?.is_none()
+    assert c.outgoing_calls(reserved_item)?.is_none()
+
+    let renamed = first[0].clone()
+    renamed.name = "§ 999"
+    assert c.incoming_calls(renamed)?.is_none()
+    assert c.outgoing_calls(renamed)?.is_none()
+
+    // Editing the item's draft invalidates the stale item safely.
+    let saved_b = c.prepare_call_hierarchy(b, pos(1, 1))?.get()?[0]
+    c.replace(a, "Title 99\n§ 101. Edited\nSee § 102.")?
+    assert c.incoming_calls(first[0])?.is_none()
+    assert c.outgoing_calls(first[0])?.is_none()
+    // An unedited peer's item remains valid and reflects the edit in draft a.
+    assert c.incoming_calls(saved_b)?.get()?.len() == 1
+
+    // Closing a draft invalidates items pointing to it safely.
+    c.close(b)?
+    assert c.incoming_calls(saved_b)?.is_none()
+    assert c.outgoing_calls(saved_b)?.is_none()
+    c.shutdown()?
+}

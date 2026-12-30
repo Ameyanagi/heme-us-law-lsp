@@ -1,0 +1,207 @@
+namespace uslawls
+
+// Compare whole keys. "#7" in an unnamed draft and "US:98#7" can appear
+// side by side but never identify the same section. A target outside the
+// open drafts still has occurrences worth marking in this one.
+priv fn highlight(mut library: Library, ctx: heme.Context, pos: heme.Position,
+    mut _client: heme.Client) -> heme.Answer<Vec<heme.DocumentHighlight>> {
+    let .Some(entry) = selected(library, ctx, pos, .Caret) else { return .Empty }
+    let .Some(outline) = library.files.get_view(ctx.document.uri()) else { return .Empty }
+    let results: Vec<heme.DocumentHighlight> = []
+    for e in outline.entries {
+        if e.key != entry.key { continue }
+        results.push(heme.DocumentHighlight {
+            range: e.range, kind: .Some(if e.heading.is_some() { .Write } else { .Read })
+        })
+    }
+    .Value(move results)
+}
+
+// Sections never nest and the grammar has no comments, so document order
+// is also the order of importance. Stop at the editor's limit instead of
+// measuring sections that Heme would drop. A missing column means the
+// end of the line, which keeps the heading visible in every editor.
+priv fn folds(mut library: Library, ctx: heme.Context, support: heme.FoldingSupport,
+    mut _client: heme.Client) -> heme.Answer<Vec<heme.FoldingRange>> {
+    let .Some(outline) = library.files.get_view(ctx.document.uri()) else { return .Empty }
+    let limit = support.range_limit ?? outline.headings.len()
+    let results: Vec<heme.FoldingRange> = []
+    for i in 0..outline.headings.len() {
+        if results.len() >= limit { break }
+        let span = section_range(ctx.document, outline, i)
+        if span.start.line < span.end.line {
+            results.push(heme.FoldingRange.lines(span.start.line, span.end.line))
+        }
+    }
+    .Value(move results)
+}
+
+// The enclosing ranges depend only on the line. Several carets on one
+// long line share them.
+priv struct Frame {
+    line: heme.Range
+    section: Option<heme.Range> = .None
+}
+
+priv fn frame_at(doc: heme.Document, outline: Outline, number: u64) -> Option<Frame> {
+    let frame = Frame { line: doc.line_range(number, 0, doc.line(number)?.len())? }
+    let after = std.slice.partition_point(outline.headings, |i| { outline.entries[i].range.start.line <= number })
+    if after > 0 { frame.section = .Some(section_range(doc, outline, after - 1)) }
+    .Some(frame)
+}
+
+// Skip a step that would leave the selection unchanged. push_parent also
+// refuses a section that ends before a caret on its trailing blank lines.
+priv fn widen(mut item: heme.SelectionRange, parent: heme.Range) {
+    let count = item.parents.len()
+    let current = if count == 0 { item.range } else { item.parents[count - 1] }
+    if parent != current { let _ = item.push_parent(parent) }
+}
+
+priv fn expand(mut library: Library, ctx: heme.Context, points: [heme.Position],
+    mut _client: heme.Client) -> heme.Answer<Vec<heme.SelectionRange>> {
+    let doc = ctx.document
+    let .Some(outline) = library.files.get_view(doc.uri()) else { return .Empty }
+    let .Some(whole) = doc.range(0, doc.text().len()) else { return .Empty }
+    let results: Vec<heme.SelectionRange> = []
+    let last: Option<Frame> = .None
+    for point in points {
+        if !(last is .Some(seen) && seen.line.start.line == point.line) { last = frame_at(doc, outline, point.line) }
+        let .Some(frame) = last else { return .Empty }
+        let item = if entry_at(outline, point, .Caret) is .Some(entry) {
+            heme.SelectionRange.new(entry.range)
+        } else { heme.SelectionRange.at(point) }
+        widen(mut item, frame.line)
+        if frame.section is .Some(section) { widen(mut item, section) }
+        widen(mut item, whole)
+        results.push(move item)
+    }
+    .Value(move results)
+}
+
+// Attached to each call hierarchy item and revalidated against live state
+// on every follow-up request so stale, edited or tampered items fail closed.
+@derive(Eq, std.Json)
+priv struct SectionRef {
+    key: str
+    heading: u64
+    version: i32
+    selection: heme.Range
+}
+
+priv fn section_item(doc: heme.Document, outline: Outline, hi: u64) -> Option<heme.HierarchyItem> {
+    let e = outline.entries[outline.headings[hi]]
+    let .Some(h) = e.heading else { return .None }
+    let item = doc.hierarchy_item(h.label, .Module, section_range(doc, outline, hi), e.range)
+    let detail = if outline.scope.is_empty() { h.detail.clone() } else { "Title ${outline.scope[3..]} · ${h.detail}" }
+    item.detail = .Some(move detail)
+    item.set_data(SectionRef { key: e.key.clone(), heading: hi, version: doc.version(), selection: e.range })
+    .Some(move item)
+}
+
+priv fn live_section_index(library: Library, workspace: heme.Workspace, item: heme.HierarchyItem) -> Option<u64> {
+    if reserved_uri(item.uri) { return .None }
+    let doc = workspace.documents.get(item.uri)?
+    let outline = library.files.get_view(item.uri)?
+    let .Ok(.Some(info)) = try item.data<SectionRef>() else { return .None }
+    if info.version != doc.version() || info.heading >= outline.headings.len() { return .None }
+    let e = outline.entries[outline.headings[info.heading]]
+    let .Some(h) = e.heading else { return .None }
+    if e.key != info.key || e.range != info.selection || e.range != item.selection_range ||
+       h.label != item.name || section_range(doc, outline, info.heading) != item.range { return .None }
+    .Some(info.heading)
+}
+
+priv fn prepare_calls(mut library: Library, ctx: heme.Context, pos: heme.Position,
+    mut _client: heme.Client) -> heme.Answer<Vec<heme.HierarchyItem>> {
+    let doc = ctx.document
+    let .Some(outline) = library.files.get_view(doc.uri()) else { return .Empty }
+    let .Some(entry) = entry_at(outline, pos, .Caret) else { return .Empty }
+    let results: Vec<heme.HierarchyItem> = []
+    if entry.heading.is_some() {
+        let hi = std.slice.partition_point(outline.headings, |i| {
+            !entry.range.start.at_or_before(outline.entries[i].range.start)
+        })
+        if hi < outline.headings.len() && outline.entries[outline.headings[hi]].range == entry.range {
+            if section_item(doc, outline, hi) is .Some(item) { results.push(move item) }
+        }
+    } else {
+        for other in library.files.values_view() {
+            if entry.key.starts_with("#") && other.uri != doc.uri() { continue }
+            let .Some(target_doc) = ctx.workspace.documents.get(other.uri) else { continue }
+            for hi in 0..other.headings.len() {
+                if other.entries[other.headings[hi]].key != entry.key { continue }
+                if section_item(target_doc, other, hi) is .Some(item) { results.push(move item) }
+            }
+        }
+    }
+    if results.is_empty() { return .Empty }
+    .Value(move results)
+}
+
+priv fn incoming_calls(mut library: Library, workspace: heme.Workspace, item: heme.HierarchyItem,
+    mut _client: heme.Client) -> heme.Answer<Vec<heme.IncomingCall>> {
+    let .Some(target_hi) = live_section_index(library, workspace, item) else { return .Empty }
+    let .Some(target_outline) = library.files.get_view(item.uri) else { return .Empty }
+    let target_key = target_outline.entries[target_outline.headings[target_hi]].key
+    let results: Vec<heme.IncomingCall> = []
+    for outline in library.files.values_view() {
+        if target_key.starts_with("#") && outline.uri != item.uri { continue }
+        let .Some(doc) = workspace.documents.get(outline.uri) else { continue }
+        for hi in 0..outline.headings.len() {
+            let start = outline.headings[hi] + 1
+            let stop = if hi + 1 < outline.headings.len() { outline.headings[hi + 1] } else { outline.entries.len() }
+            let sites: Vec<heme.Range> = []
+            for ei in start..stop {
+                let e = outline.entries[ei]
+                if e.heading.is_none() && e.key == target_key { sites.push(e.range) }
+            }
+            if sites.is_empty() { continue }
+            if section_item(doc, outline, hi) is .Some(caller) {
+                results.push(heme.IncomingCall { caller: move caller, from_ranges: move sites })
+            }
+        }
+    }
+    .Value(move results)
+}
+
+priv struct OutgoingGroup {
+    key: str
+    sites: Vec<heme.Range>
+}
+
+priv fn outgoing_calls(mut library: Library, workspace: heme.Workspace, item: heme.HierarchyItem,
+    mut _client: heme.Client) -> heme.Answer<Vec<heme.OutgoingCall>> {
+    let .Some(source_hi) = live_section_index(library, workspace, item) else { return .Empty }
+    let .Some(source_outline) = library.files.get_view(item.uri) else { return .Empty }
+    let start = source_outline.headings[source_hi] + 1
+    let stop = if source_hi + 1 < source_outline.headings.len() {
+        source_outline.headings[source_hi + 1]
+    } else { source_outline.entries.len() }
+    let groups: Vec<OutgoingGroup> = []
+    let index = Map.new<str, u64>()
+    for ei in start..stop {
+        let e = source_outline.entries[ei]
+        if e.heading.is_some() { continue }
+        if index.get_view(e.key) is .Some(slot) {
+            groups[slot].sites.push(e.range)
+        } else {
+            index.insert(e.key.clone(), groups.len())
+            groups.push(OutgoingGroup { key: e.key.clone(), sites: [e.range] })
+        }
+    }
+    let results: Vec<heme.OutgoingCall> = []
+    for group in groups {
+        for other in library.files.values_view() {
+            if group.key.starts_with("#") && other.uri != item.uri { continue }
+            let .Some(target_doc) = workspace.documents.get(other.uri) else { continue }
+            for hi in 0..other.headings.len() {
+                if other.entries[other.headings[hi]].key != group.key { continue }
+                if section_item(target_doc, other, hi) is .Some(callee) {
+                    results.push(heme.OutgoingCall { callee: move callee, from_ranges: group.sites.clone() })
+                }
+            }
+        }
+    }
+    .Value(move results)
+}

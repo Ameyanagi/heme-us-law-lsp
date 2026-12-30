@@ -61,17 +61,30 @@ priv fn qualified_code(line: str, start: u64) -> Option<(str, u64)> {
     .Some(("US:${line[start..end]}", code_name_end(line, code)?))
 }
 
+priv fn strip_trailing_emoji(text: str) -> view str from { text } {
+    let end = trim_end(text)
+    while !end.is_empty() {
+        let last = end.floor_char_boundary(end.len() - 1)
+        if std.text.decode_char(end, last).c < 0x1f000 { break }
+        end = trim_end(end[..last])
+    }
+    end
+}
+
 // Accept a bare § only after a clear lead-in. An unknown source immediately
-// before the sign must never become a local citation.
-priv fn local_sign(prefix: str) -> bool {
+// before the sign must never become a local citation. Trailing emoji are
+// transparent: an emoji-only prefix can introduce a citation on the same
+// line, while an emoji-only line above a heading stays a divider.
+priv fn local_sign(prefix: str, same_line: bool = true) -> bool {
     let left = trim_end(prefix)
     if left.is_empty() { return true }
-    let last = std.text.decode_char(left, left.floor_char_boundary(left.len() - 1)).c
-    if last == '(' || last == '[' || last == ':' || last == ';' || last == '“' ||
-        last == '"' || last >= 0x1f000 { return true }
-    let begin = left.rskip_bytes(left.len(), |c| { std.text.is_ascii_alpha(c) })
-    if begin == left.len() || left.len() - begin > 20 { return false }
-    lead_word(left[begin..])
+    let stripped = strip_trailing_emoji(left)
+    if stripped.is_empty() { return same_line }
+    let last = std.text.decode_char(stripped, stripped.floor_char_boundary(stripped.len() - 1)).c
+    if last == '(' || last == '[' || last == ':' || last == ';' || last == '“' || last == '"' { return true }
+    let begin = stripped.rskip_bytes(stripped.len(), |c| { std.text.is_ascii_alpha(c) })
+    if begin == stripped.len() || stripped.len() - begin > 20 { return false }
+    lead_word(stripped[begin..])
 }
 
 priv fn lead_word(text: str) -> bool {
@@ -133,7 +146,7 @@ priv fn before_lead(text: str) -> view str from { text } {
         if end.is_empty() { break }
         let last = end.floor_char_boundary(end.len() - 1)
         let ch = std.text.decode_char(end, last).c
-        if ch == ',' || ch == '(' || ch == '[' || ch == ':' || ch == '"' || ch == '“' {
+        if ch == ',' || ch == '(' || ch == '[' || ch == ':' || ch == '"' || ch == '“' || ch >= 0x1f000 {
             end = trim_end(end[..last])
             continue
         }
@@ -196,7 +209,7 @@ priv fn wrapped_source(doc: heme.Document, number: u64, trail: Trail, local: str
     if sentence > 0 && rest.is_empty() { return .Some(SignSource {}) }
     // A hanging prose line cannot turn a sentence-ending reference into
     // a section heading. Keep known lead-ins and refuse unclear ones.
-    if !rest.is_empty() && local_sign(rest) { return .Some(SignSource { wrapped: true }) }
+    if !rest.is_empty() && local_sign(rest, false) { return .Some(SignSource { wrapped: true }) }
     for c in left.chars() { if std.text.is_alphanumeric(c) { return .None } }
     .Some(SignSource {})
 }
@@ -241,6 +254,9 @@ priv fn sign_source(doc: heme.Document, number: u64, prefix: str, trail: Trail,
 
 @derive(Copy)
 priv enum SectionMode { Citation, Completion }
+
+// En dashes and nonbreaking hyphens name the same section as "-".
+priv fn ascii_hyphens(text: str) -> str { text.replace("–", "-").replace("‑", "-") }
 
 priv fn section_end(line: str, start: u64, mode: SectionMode) -> Option<u64> {
     if start == line.len() || !std.text.is_ascii_digit(line.byte(start)) { return .None }
@@ -353,7 +369,7 @@ priv fn section(line: str, start: u64, lead: u64, local: str) -> Option<Citation
         }
     }
     let stop = section_end(line, at, .Citation)?
-    let id = line[at..stop].clone().replace("–", "-").replace("‑", "-")
+    let id = ascii_hyphens(line[at..stop].clone())
     let end = pinpoint_end(line, stop)
     let hit = Citation { end, id, scope }
     if sign && start == lead && end == stop && line.matches_at(end, ".") {

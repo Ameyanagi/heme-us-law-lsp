@@ -116,13 +116,20 @@ function restoreTabs(context, { window, workspace } = vscode) {
     if (args.at(-1).isCancellationRequested || document.isClosed || reserved(document)) return undefined
     return next(document, ...args)
   }
+  async function afterWorkspaceTabs(query, token, next) {
+    await prepare()
+    if (token.isCancellationRequested) return undefined
+    return next(query, token)
+  }
   return {
     prepare,
     middleware: {
       provideDefinition: afterTabs,
       provideReferences: afterTabs,
       provideHover: afterTabs,
-      provideCompletionItem: afterTabs
+      provideCompletionItem: afterTabs,
+      prepareCallHierarchy: afterTabs,
+      provideWorkspaceSymbols: afterWorkspaceTabs
     }
   }
 }

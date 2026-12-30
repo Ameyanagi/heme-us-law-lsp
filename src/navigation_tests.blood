@@ -5,7 +5,7 @@ priv fn suggestions(pos: u64) -> str {
 }
 
 test "Outline selects each section and excludes trailing blank lines" {
-    let s = server()
+    let s = server()?
     let caps = r#"{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}"#
     let init = s.handle(INIT.replace("{}", caps))?
     let providers = std.json.Cursor.new(init[0]).field("result")?.field("capabilities")?
@@ -28,7 +28,7 @@ test "Outline selects each section and excludes trailing blank lines" {
 }
 
 test "US completion understands title-qualified sections and skips unrelated text" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "uslaw", "Title 99\nSee 98 U.S.C. § 1\n§1. Sky"))?
@@ -44,7 +44,7 @@ test "US completion understands title-qualified sections and skips unrelated tex
 }
 
 test "A client opening unrelated text cannot enable citation suggestions there" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "plaintext", "Notes\n99 USC §"))?
@@ -61,7 +61,7 @@ priv fn line_completion(line: u64, character: u64) -> str {
 }
 
 test "US completion in the middle of a section number consumes the whole number but keeps the pinpoint" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "uslaw", "§ 125a-2. Sky\n🪐 See § 101(a)(2)."))?
@@ -103,7 +103,7 @@ test "Completion ranges contain the cursor and preserve both neighboring fragmen
 }
 
 test "A blank section slot gets its title from the suffix or stays unsupported" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let content = "Title 99\nSee §  of title 98.\nSee §  of the Other Act.\nSee §  of title 98, Code of Federal Regulations.\n§ 101. Local"
@@ -117,7 +117,7 @@ test "A blank section slot gets its title from the suffix or stays unsupported" 
 }
 
 test "US completion requeries for alias spellings and accepts a trailing hyphen before punctuation" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "uslaw", "§ 102a–2. Maps\nSee § 102a-. See another map."))?
@@ -133,7 +133,7 @@ test "US completion requeries for alias spellings and accepts a trailing hyphen 
 test "Completing a blank section slot preserves the following word and its resolved title" {
     for pair in [("of title 98.", "§ 201"), ("and § 101.", "§ 101"), ("for details.", "§ 101"), ("étoiles.", "§ 101")] {
         for prefix in ["See § ", "See §", "See § "] {
-            let s = server()
+            let s = server()?
             let _ = s.handle(INIT)?
             let _ = s.handle(READY)?
             let line = "$prefix${pair.0}"
@@ -157,7 +157,7 @@ test "Completing a blank section slot preserves the following word and its resol
 
 test "Blank slot completion preserves existing space, pinpoints and punctuation without adding another separator" {
     for tail in [" of this title.", "(a)(1).", ".", ", see the chart.", "", " and § 101."] {
-        let s = server()
+        let s = server()?
         let _ = s.handle(INIT)?
         let _ = s.handle(READY)?
         let _ = s.handle(opened("a", "uslaw", "§ 101. Local\nSee § $tail"))?
@@ -165,4 +165,61 @@ test "Blank slot completion preserves existing space, pinpoints and punctuation 
         let .Some(edit) = options.items[0].text_edit else { assert false; return }
         assert edit.new_text == "§ 101"
     }
+}
+
+test "Completion label details adapt to each editor profile and duplicate headings" {
+    for profile in [heme.TestProfile.Minimal, .Standard, .Modern] {
+        let c = heme.TestClient.with_options(server()?, move heme.TestOptions { profile })?
+        let a = "untitled:a"
+        let b = "untitled:b"
+        let u = "untitled:u"
+        c.open(a, "uslaw", "Title 99\n§ 101. Public viewing\n§ 102a–2. Moon maps\nSee § ")?
+        c.open(b, "uslaw", "Title 99\n§ 101. Duplicate title")?
+        c.open(u, "uslaw", "§ 7. Local note\nSee § ")?
+        let titled = c.completion(a, pos(3, 6))?.get()?
+        assert titled.items.len() == 2
+        let dup = titled.items[0]
+        let single = titled.items[1]
+        assert dup.label == "§ 101" && dup.detail == .Some("Multiple matching headings in open drafts.")
+        assert single.label == "§ 102a–2" && single.detail == .Some("Moon maps")
+        let local = c.completion(u, pos(1, 6))?.get()?
+        assert local.items.len() == 1 && local.items[0].detail == .Some("Local note")
+        if profile == .Minimal {
+            assert dup.label_details.is_none() && single.label_details.is_none() && local.items[0].label_details.is_none()
+        } else {
+            assert dup.label_details == .Some(heme.CompletionLabelDetails {
+                detail: .Some(" (multiple headings)"), description: .Some("Title 99")
+            })
+            assert single.label_details == .Some(heme.CompletionLabelDetails {
+                detail: .Some(". Moon maps"), description: .Some("Title 99")
+            })
+            assert local.items[0].label_details == .Some(heme.CompletionLabelDetails {
+                detail: .Some(". Local note"), description: .None
+            })
+        }
+        c.shutdown()?
+    }
+}
+
+test "Completion cap still marks already-listed headings ambiguous when duplicates follow" {
+    let c = heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Modern })?
+    let a = "untitled:a"
+    let b = "untitled:b"
+    let text = "Title 99\n"
+    for i in 1u64..102 {
+        text.push("§ $i. Section $i\n")
+    }
+    text.push("See § ")
+    c.open(a, "uslaw", text)?
+    // Duplicate of § 1 appears in a peer draft after 100 distinct headings.
+    c.open(b, "uslaw", "Title 99\n§ 1. Peer duplicate\n§ 102. Beyond cap")?
+    let list = c.completion(a, pos(102, 6))?.get()?
+    assert list.items.len() == 100
+    assert list.items[0].label == "§ 1"
+    assert list.items[0].detail == .Some("Multiple matching headings in open drafts.")
+    assert list.items[0].label_details == .Some(heme.CompletionLabelDetails {
+        detail: .Some(" (multiple headings)"), description: .Some("Title 99")
+    })
+    assert list.items[1].label == "§ 2" && list.items[1].detail == .Some("Section 2")
+    c.shutdown()?
 }

@@ -18,14 +18,14 @@ priv fn locations_in(result: Vec<std.bytes.Bytes>) -> Vec<heme.Location> fails {
     std.json.Cursor.new(result[0]).field("result")?.decode<Vec<heme.Location>>()?
 }
 
-// The server answers with a plain list, also for a single target.
-priv fn definition_sites(answer: Option<heme.GotoResult>) -> Option<Vec<heme.Location>> from {} {
-    let .Some(.Locations(found)) = answer else { return .None }
-    .Some(found.clone())
+// Accept either Location[] or LocationLink[] so tests can check target sites
+// across capability profiles.
+priv fn definition_sites(move answer: Option<heme.GotoResult>) -> Option<Vec<heme.Location>> {
+    .Some(answer?.locations())
 }
 
 test "Definitions and references follow only matching US Code titles" {
-    let s = server()
+    let s = server()?
     let init = s.handle(INIT)?
     let caps = std.json.Cursor.new(init[0]).field("result")?.field("capabilities")?
     assert caps.field("textDocumentSync")?.field("change")?.as_u64()? == 2
@@ -53,7 +53,7 @@ test "Definitions and references follow only matching US Code titles" {
 }
 
 test "Unidentified US drafts stay local, explicit targets track edits and invalidation" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "uslaw", "§ 8. Draft\nSee § 8-2.\nSee 98 U.S.C. § 8-2(a)."))?
@@ -88,7 +88,7 @@ priv fn warnings_in(replies: Vec<std.bytes.Bytes>, file: str) -> Vec<heme.Diagno
 }
 
 test "Duplicate numbers across named drafts refresh both peers after close or a changed title" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "uslaw", "Title 99\n§2. Sky\nSee §2."))?
@@ -111,7 +111,7 @@ test "Duplicate numbers across named drafts refresh both peers after close or a 
 }
 
 test "Invalidation clears peer ambiguity, full refresh restores it, and a second close is harmless" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "uslaw", "Title 99\n§ 2. Map"))?
@@ -128,7 +128,7 @@ test "Invalidation clears peer ambiguity, full refresh restores it, and a second
 }
 
 test "Navigation accepts a caret at the citation end while hover stays inside the token" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "uslaw", "§ 123. Night\n🪐 See § 123(a)."))?
@@ -137,4 +137,72 @@ test "Navigation accepts a caret at the citation end while hover stays inside th
     assert locations_in(s.handle(query("references", 1, end))?)?.len() == 2
     assert s.handle(query("hover", 1, end))?[0].to_str()?.contains(r#""result":null"#)
     assert s.handle(query("definition", 1, end + 1))?[0].to_str()?.contains(r#""result":null"#)
+}
+
+test "Definitions return LocationLinks with full section spans and fall back to Locations on Minimal" {
+    let a = "untitled:obs"
+    let b = "untitled:sta"
+    let obs = "Title 99\n§ 101. Public viewing\n🪐 Check § 102a-2(a)(1) and 98 U.S.C. § 101.\n\n§ 102a–2. Moon maps\n(a) Body.\n\n"
+    let sta = "Title 98\n§ 101. Comet log\nKeep the map.\n\n§ 200. End"
+    for enc in EVERY_ENCODING {
+        let modern = heme.TestClient.with_options(server()?, move heme.TestOptions { encoding: enc, profile: .Modern })?
+        modern.open(a, "uslaw", obs)?
+        modern.open(b, "uslaw", sta)?
+        let remote_cite = modern.find(a, "98 U.S.C. § 101")?
+        let .Some(.Links(links)) = modern.definition(a, remote_cite.start)? else { assert false; return }
+        assert links.len() == 1
+        assert links[0].origin_selection_range == .Some(remote_cite)
+        assert links[0].target_uri == b
+        assert text_at(modern, b, links[0].target_selection_range) == "§ 101"
+        assert text_at(modern, b, links[0].target_range) == "§ 101. Comet log\nKeep the map."
+        let local_cite = modern.find(a, "§ 102a-2(a)(1)")?
+        let .Some(.Links(local_links)) = modern.definition(a, local_cite.end)? else { assert false; return }
+        assert local_links.len() == 1 && local_links[0].origin_selection_range == .Some(local_cite)
+        assert text_at(modern, a, local_links[0].target_selection_range) == "§ 102a–2"
+        assert text_at(modern, a, local_links[0].target_range) == "§ 102a–2. Moon maps\n(a) Body."
+        modern.shutdown()?
+
+        let minimal = heme.TestClient.with_options(server()?, move heme.TestOptions { encoding: enc, profile: .Minimal })?
+        minimal.open(a, "uslaw", obs)?
+        minimal.open(b, "uslaw", sta)?
+        let cite = minimal.find(a, "98 U.S.C. § 101")?
+        let .Some(.Locations(locs)) = minimal.definition(a, cite.start)? else { assert false; return }
+        assert locs.len() == 1 && locs[0].uri == b && text_at(minimal, b, locs[0].range) == "§ 101"
+        minimal.shutdown()?
+    }
+}
+
+test "Hover escapes untrusted draft text in Markdown and keeps plain text fallback" {
+    let a = "untitled:a"
+    let b = "untitled:b"
+    let tricky = r#"**Bold** [click](https://example.com) <script> `code` _em_ ~del~ |col| # h > q - item & \slash"#
+    let links = "https://my-site.gov/a_b http://a.com/?a=1&b=2 www.example.com/a_b user@example.com"
+    let draft = "Title 99\n§ 101. $tricky\n§ 102. 1. Numbered caption\n§ 103. $links\nSee § 101, § 102, § 103, § 999 and 98 USC § 1.\n"
+    let md = heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Modern, prefer_markdown: true })?
+    md.open(a, "uslaw", draft)?
+    let h1 = md.hover(a, md.find(a, "§ 101,")?.start)?.get()?
+    assert h1.contents.kind == "markdown"
+    assert h1.contents.value.starts_with("**99 U.S.C. § 101** · This draft\n\n")
+    assert h1.contents.value.contains(r#"\*\*Bold\*\* \[click\]\(https\://example\.com\) \<script\> \`code\` \_em\_ \~del\~ \|col\| \# h \> q \- item \& \\slash"#)
+    let h2 = md.hover(a, md.find(a, "§ 102,")?.start)?.get()?
+    assert h2.contents.kind == "markdown" && h2.contents.value.ends_with(r#"1\. Numbered caption"#)
+    let h3 = md.hover(a, md.find(a, "§ 103,")?.start)?.get()?
+    assert h3.contents.kind == "markdown"
+    assert h3.contents.value.ends_with(r#"https\://my\-site\.gov/a\_b http\://a\.com/?a=1\&b=2 www\.example\.com/a\_b user\@example\.com"#)
+    let missing_local = md.hover(a, md.find(a, "§ 999")?.start)?.get()?
+    assert missing_local.contents.kind == "markdown" && missing_local.contents.value.contains("**Title 99**")
+    let missing_title = md.hover(a, md.find(a, "98 USC § 1")?.start)?.get()?
+    assert missing_title.contents.kind == "markdown" && missing_title.contents.value.contains("`Title 98`")
+    md.open(b, "uslaw", "Title 99\n§ 101. Peer heading")?
+    let multi = md.hover(a, md.find(a, "§ 101,")?.start)?.get()?
+    assert multi.contents.kind == "markdown" && multi.contents.value.contains("**2 matching headings**")
+    md.shutdown()?
+
+    let plain = heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Standard, prefer_markdown: false })?
+    plain.open(a, "uslaw", draft)?
+    let hp = plain.hover(a, plain.find(a, "§ 101,")?.start)?.get()?
+    assert hp.contents.kind == "plaintext" && hp.contents.value.contains(tricky)
+    let hl = plain.hover(a, plain.find(a, "§ 103,")?.start)?.get()?
+    assert hl.contents.kind == "plaintext" && hl.contents.value.contains(links)
+    plain.shutdown()?
 }

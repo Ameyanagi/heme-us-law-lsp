@@ -95,7 +95,7 @@ test "Edits on the next line invalidate the preceding citation in every encoding
 }
 
 test "Late qualifiers agree across definitions, hover, references and partial edits" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let a = "untitled:source"
     let b = "untitled:other"
     c.open(a, "uslaw", "${US_DRAFT}See § 102 and § 103 of title 98.")?

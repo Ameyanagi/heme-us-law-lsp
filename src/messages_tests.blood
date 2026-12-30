@@ -5,7 +5,7 @@ priv fn pos(line: u64, character: u64) -> heme.Position {
 }
 
 test "US hover guides a reader to a missing title and never suggests an unrelated authority" {
-    let c = heme.TestClient.with_options(server(), move heme.TestOptions { locale: .Some("ja-JP") })?
+    let c = heme.TestClient.with_options(server()?, move heme.TestOptions { locale: .Some("ja-JP") })?
     let uri = "untitled:Excerpt"
     c.open(uri, "uslaw", "§ 101. Local\nSee § 101.\nSee 98 USC § 101.\nSee § 103.\nUCC § 101.")?
     assert c.diagnostics(uri).get()?.diagnostics.is_empty()
@@ -35,7 +35,7 @@ test "US hover guides a reader to a missing title and never suggests an unrelate
 }
 
 test "Untitled drafts include the source, stable machine codes and local links" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let uri = "untitled:Untitled-1"
     c.open(uri, "uslaw", "§ 1. Sky\n§1. Again")?
     let published = c.diagnostics(uri).get()?

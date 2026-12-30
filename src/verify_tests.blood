@@ -1,0 +1,169 @@
+namespace uslawls
+
+priv const MATRIX_OBS: str = "Title 99\n§ 101. Public viewing\n🪐 Check § 102a-2(a)(1) and 98 U.S.C. § 101.\n\n§ 102a–2. *Moon* maps\nSee § "
+priv const MATRIX_STA: str = "Title 98\n§ 101. Comet log\nSee 99 U.S.C. 102a-2."
+
+test "All encodings and capability profiles satisfy protocol contracts" {
+    let matrix = heme_verify.Matrix.new()
+    matrix.expect_each("push-only capabilities")
+    matrix.expect_each("definition target")
+    matrix.expect_each("hover preview")
+    matrix.expect_each("completion suggestions")
+    matrix.expect_each("structure and symbols")
+    matrix.expect_each("call hierarchy")
+    matrix.expect(.Reachable, "modern location links")
+    matrix.expect(.Reachable, "minimal location fallback")
+    matrix.expect(.Reachable, "markdown escaped hover")
+    matrix.expect(.Reachable, "plaintext hover")
+    matrix.expect(.Reachable, "label details included")
+    matrix.expect(.Reachable, "label details stripped")
+
+    let obs = "untitled:obs"
+    let sta = "untitled:sta"
+    for enc in EVERY_ENCODING {
+        for profile in [heme.TestProfile.Minimal, .Standard, .Modern] {
+            let prefer_markdown = profile == .Modern
+            let c = heme.TestClient.with_options(server()?, move heme.TestOptions {
+                encoding: enc, profile, prefer_markdown
+            })?
+            let caps = c.capabilities()
+            assert matrix.always("push-only capabilities",
+                caps.pull.is_none() && caps.call_hierarchy == .Some(true) &&
+                caps.document_highlight == .Some(true) && caps.folding_range == .Some(true) &&
+                caps.selection_range == .Some(true) && caps.workspace_symbols.is_some())
+
+            c.open(obs, "uslaw", MATRIX_OBS)?
+            c.open(sta, "uslaw", MATRIX_STA)?
+
+            let remote = c.find(obs, "98 U.S.C. § 101")?
+            let def = c.definition(obs, remote.start)?.get()?
+            let def_ok = match def {
+                .Links(links) => {
+                    matrix.reachable("modern location links")
+                    profile == .Modern && links.len() == 1 &&
+                        links[0].origin_selection_range == .Some(remote) &&
+                        links[0].target_uri == sta &&
+                        text_at(c, sta, links[0].target_selection_range) == "§ 101" &&
+                        text_at(c, sta, links[0].target_range) == "§ 101. Comet log\nSee 99 U.S.C. 102a-2."
+                },
+                .Locations(locs) => {
+                    if profile == .Minimal { matrix.reachable("minimal location fallback") }
+                    profile != .Modern && locs.len() == 1 &&
+                        locs[0].uri == sta && text_at(c, sta, locs[0].range) == "§ 101"
+                },
+                .Location(_) => false,
+            }
+            assert matrix.always("definition target", def_ok)
+
+            let moon_cite = c.find(obs, "§ 102a-2(a)(1)")?
+            let hovered = c.hover(obs, moon_cite.start)?.get()?
+            let hover_ok = if prefer_markdown {
+                matrix.reachable("markdown escaped hover")
+                hovered.contents.kind == "markdown" && hovered.contents.value.contains(r#"\*Moon\* maps"#)
+            } else {
+                matrix.reachable("plaintext hover")
+                hovered.contents.kind == "plaintext" && hovered.contents.value.contains("*Moon* maps")
+            }
+            assert matrix.always("hover preview", hover_ok)
+
+            let slot = c.find(obs, "See § ")?.end
+            let list = c.completion(obs, slot)?.get()?
+            let comp_ok = list.items.len() == 2 && if profile == .Minimal {
+                matrix.reachable("label details stripped")
+                list.items[0].label_details.is_none() && list.items[0].detail == .Some("Public viewing")
+            } else {
+                matrix.reachable("label details included")
+                list.items[0].label_details == .Some(heme.CompletionLabelDetails {
+                    detail: .Some(". Public viewing"), description: .Some("Title 99")
+                })
+            }
+            assert matrix.always("completion suggestions", comp_ok)
+
+            let outline_ok = if profile == .Minimal {
+                c.flat_symbols(obs)?.get()?.len() == 2
+            } else {
+                c.symbols(obs)?.get()?.len() == 2
+            }
+            let marks = c.document_highlight(obs, moon_cite.start)?.get()?
+            let folds = c.folding_range(obs)?.get()?
+            let sels = c.selection_range(obs, [moon_cite.start])?.get()?
+            let ws_hyphen = c.workspace_symbols("102a-2")?.get()?
+            let ws_title = c.workspace_symbols("Title 98")?.get()?
+            assert matrix.always("structure and symbols",
+                outline_ok && marks.len() == 2 && folds.len() == 2 && sels.len() == 1 &&
+                ws_hyphen.len() == 1 && ws_hyphen[0].name == "§ 102a-2. *Moon* maps" &&
+                ws_title.len() == 1 && ws_title[0].container == .Some("Title 98 · 98 U.S.C. § 101"))
+
+            let items = c.prepare_call_hierarchy(obs, remote.start)?.get()?
+            let incoming = c.incoming_calls(items[0])?.get()?
+            let outgoing = c.outgoing_calls(items[0])?.get()?
+            assert matrix.always("call hierarchy",
+                items.len() == 1 && items[0].uri == sta &&
+                incoming.len() == 1 && incoming[0].caller.uri == obs &&
+                outgoing.len() == 1 && outgoing[0].callee.uri == obs &&
+                outgoing[0].callee.name == "§ 102a–2")
+
+            c.shutdown()?
+            matrix.case_checked()
+        }
+    }
+    let report = matrix.finish("US Law Protocol Matrix", 9)
+    assert report.cases == 9
+}
+
+priv const SCENARIO_OBS: str = "untitled:obs"
+priv const SCENARIO_STA: str = "untitled:sta"
+priv const SCENARIO_OBS_TEXT: str = "Title 99\n§ 101. Public viewing\nCheck 98 U.S.C. § 101.\n§ 102a–2. Moon maps"
+priv const SCENARIO_STA_98: str = "Title 98\n§ 101. Comet log\nSee 99 U.S.C. 102a-2."
+priv const SCENARIO_STA_99: str = "Title 99\n§ 101. Comet log\nSee 99 U.S.C. 102a-2."
+
+priv fn observe_workspace(mut steps: heme_verify.Trace<heme.TestClient<Library>>) -> str {
+    let .Ok(s) = try server() else { return "" }
+    let .Ok(c) = try heme.TestClient.with_options(move s, move heme.TestOptions { profile: .Modern }) else { return "" }
+    if !steps.run(mut c) { return "" }
+    let .Ok(.Some(ws)) = try c.workspace_symbols("") else { return "" }
+    if ws.is_empty() {
+        let _ = try c.shutdown()
+        return "empty"
+    }
+    let .Ok(remote_def) = try c.definition(SCENARIO_OBS, pos(2, 10)) else { return "" }
+    let .Ok(local_def) = try c.definition(SCENARIO_OBS, pos(1, 2)) else { return "" }
+    let remote_n = if remote_def is .Some(r) { r.locations().len() } else { 0u64 }
+    let local_n = if local_def is .Some(r) { r.locations().len() } else { 0u64 }
+    let incoming_n = if (try c.prepare_call_hierarchy(SCENARIO_STA, pos(1, 2))) is .Ok(.Some(items)) && !items.is_empty() {
+        if (try c.incoming_calls(items[0])) is .Ok(.Some(edges)) { edges.len() } else { 0u64 }
+    } else { 0u64 }
+    let conflict = c.state().notices.contains(SCENARIO_OBS) && c.state().notices.contains(SCENARIO_STA)
+    let _ = try c.shutdown()
+    if ws.len() == 2 && remote_n == 0 && local_n == 1 && incoming_n == 0 && !conflict { return "one_draft" }
+    if ws.len() == 3 && remote_n == 1 && local_n == 1 && incoming_n == 1 && !conflict { return "linked" }
+    if ws.len() == 3 && remote_n == 0 && local_n == 2 && incoming_n == 0 && conflict { return "conflict" }
+    "unexpected:${ws.len()}:$remote_n:$local_n:$incoming_n:$conflict"
+}
+
+test "Cross-draft open, edit, conflict, undo and close transitions stay consistent" {
+    let plan = heme_verify.Scenario.new("empty", observe_workspace)
+    plan.step("empty", "open observatory", "one_draft", { mut c =>
+        (try c.open(SCENARIO_OBS, "uslaw", SCENARIO_OBS_TEXT)).is_ok()
+    })
+    plan.step("one_draft", "open station", "linked", { mut c =>
+        (try c.open(SCENARIO_STA, "uslaw", SCENARIO_STA_98)).is_ok()
+    })
+    plan.step("linked", "retitle station to 99", "conflict", { mut c =>
+        (try c.replace(SCENARIO_STA, SCENARIO_STA_99)).is_ok()
+    })
+    plan.step("conflict", "undo station retitle", "linked", { mut c =>
+        (try c.replace(SCENARIO_STA, SCENARIO_STA_98)).is_ok()
+    })
+    plan.step("linked", "close station", "one_draft", { mut c =>
+        (try c.close(SCENARIO_STA)).is_ok()
+    })
+    plan.step("conflict", "close conflicting station", "one_draft", { mut c =>
+        (try c.close(SCENARIO_STA)).is_ok()
+    })
+    plan.step("one_draft", "close observatory", "empty", { mut c =>
+        (try c.close(SCENARIO_OBS)).is_ok()
+    })
+    let report = plan.check("Cross-Draft Lifecycle")
+    assert report.states == 4 && report.edges == 7
+}

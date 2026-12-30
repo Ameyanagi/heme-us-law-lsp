@@ -6,7 +6,7 @@ priv fn replace_draft(file: str, version: u64, text: str) -> str {
 }
 
 test "Body edits reuse shared heading information and publish only the changed document" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "uslaw", "Title 99\n§1. Map\n§2. Night"))?
@@ -34,7 +34,7 @@ test "Body edits reuse shared heading information and publish only the changed d
 }
 
 test "Opening an excerpt with only references leaves peer diagnostics unchanged" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "uslaw", "Title 99\n§ 1. Sky"))?
@@ -46,7 +46,7 @@ test "Opening an excerpt with only references leaves peer diagnostics unchanged"
 }
 
 test "Duplicate section diagnostics link to the first matching heading in the file" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT.replace("{}", r#"{"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}"#))?
     let _ = s.handle(READY)?
     let opened_draft = s.handle(opened("a", "uslaw", "Title 99\n§ 2. Main\n§ 1. First\n§1. Duplicate"))?
@@ -59,7 +59,7 @@ test "Duplicate section diagnostics link to the first matching heading in the fi
 }
 
 test "One notice per draft counts distinct shared sections without needing related information" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "uslaw", "Title 99\n§ 8. Local\n§ 2. First\n§ 1. Second"))?
@@ -78,7 +78,7 @@ test "One notice per draft counts distinct shared sections without needing relat
 }
 
 test "One notice links to a live peer through moves, edits, close and invalidation" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT.replace("{}", r#"{"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}"#))?
     let _ = s.handle(READY)?
     let header = "Title 99\n"
@@ -124,7 +124,7 @@ test "One notice links to a live peer through moves, edits, close and invalidati
 
 test "Moved headings refresh only linked peers at their current versions in each editor encoding" {
     for enc in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
-        let c = heme.TestClient.with_options(server(), move heme.TestOptions { encoding: enc })?
+        let c = heme.TestClient.with_options(server()?, move heme.TestOptions { encoding: enc })?
         let a = "untitled:Draft-A"
         let b = "untitled:Draft-B"
         let d = "untitled:Draft-D"
@@ -155,7 +155,7 @@ test "Moved headings refresh only linked peers at their current versions in each
 }
 
 test "Duplicate warnings are bounded while late headings and cross-draft links stay visible" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let a = "untitled:many"
     let b = "untitled:other"
     let repeated = "§ 1. Same\n".repeat(105)

@@ -43,7 +43,7 @@ test "Ordinary heading boundaries survive the wrapped prose check" {
 }
 
 test "A wrapped body line cannot make peer section numbers ambiguous" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let a = "untitled:a"
     let b = "untitled:b"
     c.open(a, "uslaw", "Title 99\nThe agency violated\n§ 102. The court agreed.")?

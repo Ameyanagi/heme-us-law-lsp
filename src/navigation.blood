@@ -35,7 +35,7 @@ priv fn prefix_at(doc: heme.Document, pos: heme.Position, before: view str, loca
     let end = heme.Position { line: pos.line, character: pos.character + extra }
     .Some(Prefix {
         range: heme.Range { start: point, end }, typed: before[start..].clone()
-        number: number.replace("–", "-").replace("‑", "-")
+        number: ascii_hyphens(number)
         scope: if scope.is_empty() { local.scope.clone() } else { move scope }
         // An empty slot before a word consumes the only separating
         // space in "§ |of title ...". Keep the caret inside the edit.
@@ -62,14 +62,21 @@ priv fn completion(mut library: Library, ctx: heme.Context, pos: heme.Position,
             let .Some(h) = e.heading else { continue }
             let id = e.key[prefix.scope.len() + 1..]
             if !id.starts_with(prefix.number) && !h.label.starts_with(prefix.typed) { continue }
+            let title: Option<str> = if outline.scope.is_empty() { .None } else { .Some("Title ${outline.scope[3..]}") }
             if seen.get_view(e.key) is .Some(index) {
                 list.items[index].detail = .Some("Multiple matching headings in open drafts.")
+                list.items[index].label_details = .Some(heme.CompletionLabelDetails {
+                    detail: .Some(" (multiple headings)"), description: move title
+                })
                 continue
             }
-            if list.items.len() >= 100 { return .Value(move list) }
+            if list.items.len() >= 100 { continue }
             seen.insert(e.key.clone(), list.items.len())
             list.items.push(heme.CompletionItem {
                 label: h.label.clone(), kind: .Reference, detail: .Some(h.detail.clone())
+                label_details: .Some(heme.CompletionLabelDetails {
+                    detail: .Some(". ${h.detail}"), description: move title
+                })
                 filter_text: if h.label.starts_with(prefix.typed) { .None } else { .Some("${prefix.typed} ${h.label}") }
                 text_edit: .Some(heme.TextEdit {
                     range: prefix.range

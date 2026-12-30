@@ -97,7 +97,7 @@ test "A list can wrap on either side of a connector and change title explicitly"
 }
 
 test "Edits before wrapped lists retarget all providers and never manufacture a heading" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let a = "untitled:draft"
     let b = "untitled:other"
     let start = US_DRAFT
@@ -198,4 +198,26 @@ test "Subdivision labels preserve rejection even at the end of a physical line" 
     for label in ["par.", "etc.", "al.", "et.", "subcl.", "subsec."] {
         expect_source("${US_DRAFT}See 42 C.F.R. § 101, $label\n§ 102.", "§ 1", "", "")
     }
+}
+
+test "A preceding emoji line does not turn the next heading into a wrapped citation" {
+    let divider = scan(sample("uslaw", "Title 99\n🪐\n§ 3. Sky", .Utf16))
+    assert divider.headings.len() == 1 && divider.entries[divider.headings[0]].key == "US:99#3"
+    let unfinished = scan(sample("uslaw", "Title 99\n§ 1. Stars\n(a) 🪐\n§ 2. Sky", .Utf16))
+    assert unfinished.headings.len() == 1 && unfinished.entries.len() == 1
+    let ended = scan(sample("uslaw", "Title 99\n§ 1. Stars\n(a) 🪐.\n§ 2. Sky", .Utf16))
+    assert ended.headings.len() == 2 && ended.entries[ended.headings[1]].key == "US:99#2"
+    expect_source("Title 99\n§ 1. Stars\n🪐 § 1.", "🪐 § 1", "US:99#1", "US:99")
+    // A recognized lead-in followed by an emoji wraps cleanly to the next line.
+    expect_source("Title 99\n§ 101. Stars\nSee 🪐\n§ 101(a).", "§ 1", "US:99#101", "US:99")
+    let wrapped = scan(sample("uslaw", "Title 99\n§ 101. Stars\nSee 🪐\n§ 101(a).", .Utf16))
+    assert wrapped.headings.len() == 1 && wrapped.entries.len() == 2 && wrapped.entries[1].key == "US:99#101"
+    expect_source("Title 99\n§ 101. Stars\nSee 🪐 § 101(a).", "See 🪐 § 1", "US:99#101", "US:99")
+    // An emoji cannot disguise an unknown or unsupported source on the same or wrapped line.
+    for rejected in ["The UCC 🪐 § 101.", "The UCC, see 🪐 § 101.", "Unrelated Gazette 🪐 § 101."] {
+        let draft = scan(sample("uslaw", "Title 99\n§ 101. Stars\n$rejected", .Utf16))
+        std.test.assert_msg(draft.entries.len() == 1, rejected)
+    }
+    expect_source("Title 99\n§ 101. Stars\nThe UCC 🪐\n§ 101.", "§ 1", "", "")
+    expect_source("Title 99\n§ 101. Stars\nThe UCC, see 🪐\n§ 101.", "§ 1", "", "")
 }

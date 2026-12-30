@@ -43,7 +43,8 @@ bundled binary from a fixed directory and supports [Restricted Mode](https://cod
    the station draft. Use **Shift+F12** on its heading to see the reference.
 3. Return to the observatory draft. Press **Ctrl+Shift+O** for its Outline.
    Add a line starting with `See §`. Use **Ctrl+Space** to see suggestions
-   for a partial section number.
+   for a partial section number. Press **Ctrl+T** and enter `comet` to
+   find the comet log in the station draft.
 4. Change `Title 98` in the station draft to `Title 99`. Both drafts now
    define § 101 in the same title. Look for a linked notice in Problems.
    Undo the edit to clear both notices.
@@ -77,9 +78,10 @@ remain available across groups and folders.
 Each group has a budget of eight background candidates per workspace
 folder, shared across focus changes. The extension skips hidden paths
 within the folder, literal backslashes, symbolic links (including parent
-directories) and files larger than 1 MiB. Navigation, references, hover
-and completion wait up to 300 ms for a batch. Select a skipped or slow
-tab yourself to load it before navigating.
+directories) and files larger than 1 MiB. Navigation, references, hover,
+completion, call hierarchy and workspace symbol search wait up to 300 ms
+for a batch. Select a skipped or slow tab yourself to load it before
+navigating.
 
 Text wraps in US Code drafts. The language configuration treats a section
 number and its pinpoint as one word and defines matching brackets.
@@ -145,11 +147,31 @@ can be missed or misread.
 ### Navigation and diagnostics
 
 - **F12** and **Shift+F12** work within or immediately after a citation.
-  Hover inside the citation for a preview or guidance on which draft to
-  open. Missing sections are common in excerpts and produce no warnings.
+  **F12** returns `LocationLink` targets spanning each destination section
+  (falling back to plain locations for minimal clients). Hover inside a
+  citation for an escaped Markdown preview (or plain text fallback) or
+  guidance on which draft to open. Missing sections are common in excerpts
+  and produce no warnings.
+- **Show Call Hierarchy** traces cross-draft citation graphs from any
+  section heading or resolved citation: incoming calls list sections that
+  cite the target, and outgoing calls list sections it cites across open
+  drafts. Citations before a draft's first heading appear in **Shift+F12**
+  (Find All References) rather than Call Hierarchy incoming calls.
+- **Ctrl+T** searches section numbers, titles and captions in all open
+  drafts, including hyphen variants and multi-word title queries such as
+  `102a-2`, `Title 98`, `99 102a-2` or `98 U.S.C. § 101`. Each result's
+  container includes its normalized section number and, for titled drafts,
+  its title and U.S.C. citation (`Title 98 · 98 U.S.C. § 101`).
+- With the caret in or just after a citation, the editor highlights the
+  same section throughout that draft. The server marks headings as writes
+  and citations as reads. A local `§ 7` in a draft without a title stays
+  separate from `98 U.S.C. § 7`.
+- Each section folds from its heading to its last line with text. **Expand
+  Selection** grows from a citation to its line, its section and the draft.
 - Type `§` for up to 100 distinct suggestions from the relevant open
-  drafts. Completing inside a section number replaces the entire
-  identifier with the heading's spelling and preserves a following pinpoint.
+  drafts, with caption and title label details where supported. Completing
+  inside a section number replaces the entire identifier with the heading's
+  spelling and preserves a following pinpoint.
 - A repeated number in one draft produces a warning (`duplicate-heading`)
   linked to its first occurrence. The server sends up to 100 of these
   warnings per draft. If there are more, the last warning gives the total.
@@ -219,6 +241,19 @@ driver uses the development path. The tests need GNU `timeout`, `xvfb-run`
 and `xauth` on headless Linux. Set `VSCODE_BIN` to the Code executable
 or its `bin/code` launcher if needed.
 
+### Providers
+
+[`handlers()`](src/main.blood) lists every provider. `Server.checked`
+validates that list at startup. An inconsistent registration stops the
+server with the name of the field on standard error, and a
+[test](src/symbols_tests.blood) covers the same check.
+
+The server pushes diagnostics and does not register Heme's `pull` handlers.
+The bundled `vscode-languageclient` 12.0.0 pulls automatically when a server
+advertises `diagnosticProvider`. It keeps pulled and pushed diagnostics in
+separate collections, so Problems would list each one twice. Pushing also
+lets an edit in one draft update the notices in its peers.
+
 ### Index and test model
 
 [Heme](package.blood) applies edits and negotiates UTF-8, UTF-16 or UTF-32
@@ -230,7 +265,13 @@ line would see the same preceding citation. Editing the first nonblank
 line or changing the sequence of heading keys triggers a full scan.
 [Randomized tests](src/incremental_tests.blood) compare each result with
 a fresh scan. Additional tests compare diagnostic messages byte for byte
-against a server that always rebuilds.
+against a server that always rebuilds. [Structure tests](src/structure_tests.blood)
+compare highlights, folds, selections, symbols, definitions, hovers,
+references and call hierarchies with a clean open after each edit,
+expanding the selection from every character. [Verification tests](src/verify_tests.blood)
+run a `heme_verify.Matrix` across all three encodings and capability
+profiles and a `heme_verify.Scenario` across open, edit, conflict, undo
+and close transitions.
 
 [Conflict tracking](src/diagnostics.blood) refreshes peers when a draft
 changes the set of section numbers, switches title, closes or loses sync.

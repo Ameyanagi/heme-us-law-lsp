@@ -70,7 +70,7 @@ priv fn edit_lead(version: u64, text: str) -> str {
 }
 
 test "Editing the preceding line retargets wrapped references, completions and peer diagnostics" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "uslaw", "Title 99\nSee 98 U.S.C.\n§ 102. Wrapped"))?

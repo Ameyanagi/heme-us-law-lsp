@@ -75,7 +75,7 @@ test "A section sign in common local prose still refers to the heading in the dr
 }
 
 test "Cross-title queries never jump to a similarly numbered local US provision" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "uslaw", "Title 99\n§ 3. Observatory\n98 U. S. C. § 3.\n98 U.S.C. App. § 3\nUCC § 3\n§ 3 of title 98, Code of Federal Regulations"))?

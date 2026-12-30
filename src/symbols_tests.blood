@@ -1,0 +1,174 @@
+namespace uslawls
+
+// One "container: name @ uri:line" row per symbol, in the server's order.
+priv fn found(mut c: heme.TestClient<Library>, query: str) -> str fails { heme.TestError } {
+    let out = ""
+    let .Some(symbols) = c.workspace_symbols(query)? else { return out }
+    for symbol in symbols {
+        let title = if symbol.container is .Some(name) { name.clone() } else { "-" }
+        let line = if symbol.location.range is .Some(range) { "${range.start.line}" } else { "?" }
+        out.push("$title: ${symbol.name} @ ${symbol.location.uri}:$line\n")
+    }
+    out
+}
+
+test "The outline label and structure providers follow each editor's capabilities" {
+    for profile in [heme.TestProfile.Minimal, .Standard, .Modern] {
+        let c = heme.TestClient.with_options(server()?, move heme.TestOptions { profile })?
+        let caps = c.capabilities()
+        let .Some(provider) = caps.symbols else { assert false; return }
+        assert provider.label == if profile == .Minimal { .None } else { .Some("US Code Sections") }
+        assert caps.document_highlight == .Some(true) && caps.folding_range == .Some(true)
+        assert caps.selection_range == .Some(true) && caps.call_hierarchy == .Some(true)
+        assert caps.workspace_symbols.is_some()
+        // The client shows pushed and pulled diagnostics side by side.
+        assert caps.pull.is_none()
+        let uri = "untitled:draft"
+        c.open(uri, "uslaw", "Title 99\n§ 1. Star")?
+        if profile == .Minimal {
+            let flat = c.flat_symbols(uri)?.get()?
+            assert flat.len() == 1 && flat[0].name == "§ 1"
+        } else { assert c.symbols(uri)?.get()?.len() == 1 }
+        c.shutdown()?
+    }
+}
+
+test "Workspace symbols find numbers, titles and captions across open drafts" {
+    for profile in [heme.TestProfile.Minimal, .Standard, .Modern] {
+        let c = heme.TestClient.with_options(server()?, move heme.TestOptions { profile })?
+        assert found(mut c, "")?.is_empty()
+        c.open("untitled:a", "uslaw", "Title 99\n§ 101. Public viewing\nSee 98 USC § 101.\n§102a–2. Moon maps")?
+        c.open("untitled:b", "uslaw", "Title 98\n§ 101. Comet log\n§ 101. Comet log")?
+        c.open("untitled:c", "uslaw", "§ 7. Étoiles 🪐")?
+        let viewing = "Title 99 · 99 U.S.C. § 101: § 101. Public viewing @ untitled:a:1\n"
+        let moon = "Title 99 · 99 U.S.C. § 102a-2: §102a–2. Moon maps @ untitled:a:3\n"
+        let moon_ascii = "Title 99 · 99 U.S.C. § 102a-2: § 102a-2. Moon maps @ untitled:a:3\n"
+        let moon_nbh = "Title 99 · 99 U.S.C. § 102a-2: § 102a‑2. Moon maps @ untitled:a:3\n"
+        let comets = "Title 98 · 98 U.S.C. § 101: § 101. Comet log @ untitled:b:1\nTitle 98 · 98 U.S.C. § 101: § 101. Comet log @ untitled:b:2\n"
+        let titled_comets = "Title 98 · 98 U.S.C. § 101: Title 98 § 101. Comet log @ untitled:b:1\nTitle 98 · 98 U.S.C. § 101: Title 98 § 101. Comet log @ untitled:b:2\n"
+        let usc_comets = "Title 98 · 98 U.S.C. § 101: 98 U.S.C. § 101. Comet log @ untitled:b:1\nTitle 98 · 98 U.S.C. § 101: 98 U.S.C. § 101. Comet log @ untitled:b:2\n"
+        let stars = "§ 7: § 7. Étoiles 🪐 @ untitled:c:0\n"
+        std.test.assert_eq_str("everything", found(mut c, "")?, "$viewing$moon$comets$stars")
+        std.test.assert_eq_str("number", found(mut c, "§ 101")?, "$viewing$comets")
+        std.test.assert_eq_str("folded case", found(mut c, "COMET")?, comets)
+        for query in ["102a–2", "§102a–2", "moon maps"] {
+            std.test.assert_eq_str(query, found(mut c, query)?, moon)
+        }
+        // Queries using a different hyphen or normalized space get a display
+        // name using the query's dash so client-side fuzzy filters accept it.
+        for query in ["102a-2", "§ 102a-2"] {
+            std.test.assert_eq_str(query, found(mut c, query)?, moon_ascii)
+        }
+        std.test.assert_eq_str("102a‑2", found(mut c, "102a‑2")?, moon_nbh)
+        for query in ["102a-2", "§ 102a-2", "102a‑2", "Title 98", "98 comet", "98 101", "99 102a-2", "98 U.S.C. 101"] {
+            let items = c.workspace_symbols(query)?.get()?
+            assert !items.is_empty()
+            let matcher = heme.WorkspaceSymbolParams { query: query.clone() }
+            for item in items {
+                std.test.assert_msg(matcher.matches(item.name), "client filter '$query' must match '${item.name}'")
+            }
+        }
+        std.test.assert_eq_str("Title 98", found(mut c, "Title 98")?, titled_comets)
+        std.test.assert_eq_str("98 comet", found(mut c, "98 comet")?, titled_comets)
+        std.test.assert_eq_str("98 U.S.C. 101", found(mut c, "98 U.S.C. 101")?, usc_comets)
+        std.test.assert_eq_str("99 102a-2", found(mut c, "99 102a-2")?,
+            "Title 99 · 99 U.S.C. § 102a-2: Title 99 § 102a-2. Moon maps @ untitled:a:3\n")
+        for query in ["étoiles", "🪐", "7. É"] { std.test.assert_eq_str(query, found(mut c, query)?, stars) }
+        assert found(mut c, "comet 103")?.is_empty()
+        assert found(mut c, "99 comet")?.is_empty()
+        c.shutdown()?
+    }
+}
+
+// Simulate VS Code's Ctrl+T picker: send only the first space-delimited word
+// to the server, then keep items where either the full query matches `name`
+// or the first word matches `name` and every later word matches `container`.
+priv fn vscode_picker_find(mut c: heme.TestClient<Library>, query: str) -> Vec<str> fails { heme.TestError } {
+    let words: Vec<str> = []
+    for part in query.split(" ") {
+        if !part.is_empty() { words.push(part.clone()) }
+    }
+    let first_word = if words.is_empty() { "" } else { words[0].clone() }
+    let .Some(symbols) = c.workspace_symbols(first_word)? else { return [] }
+    let full = heme.WorkspaceSymbolParams { query: query.clone() }
+    let first = heme.WorkspaceSymbolParams { query: first_word }
+    let hits: Vec<str> = []
+    for symbol in symbols {
+        let ok = if full.matches(symbol.name) {
+            true
+        } else if words.is_empty() {
+            true
+        } else if !first.matches(symbol.name) {
+            false
+        } else if words.len() == 1 {
+            true
+        } else if symbol.container is .Some(container) {
+            let matched = true
+            for i in 1..words.len() {
+                let later = heme.WorkspaceSymbolParams { query: words[i].clone() }
+                if !later.matches(container) { matched = false; break }
+            }
+            matched
+        } else {
+            false
+        }
+        if ok {
+            let line = if symbol.location.range is .Some(range) { "${range.start.line}" } else { "?" }
+            hits.push("${symbol.location.uri}:$line")
+        }
+    }
+    hits
+}
+
+test "VS Code Ctrl+T two-way picker filtering matches multi-word and dash-variant queries" {
+    let c = heme.TestClient.new(server()?)?
+    c.open("untitled:a", "uslaw", "Title 99\n§ 101. Public viewing\n§102a–2. Moon maps\n§ 103a-2. ASCII maps")?
+    c.open("untitled:b", "uslaw", "Title 98\n§ 101. Comet log")?
+    c.open("untitled:c", "uslaw", "§ 7a–1. Untitled en-dash\n§ 8a-1. Untitled ASCII")?
+
+    for case in [
+        ("§ 102a-2", "untitled:a:2"),
+        ("99 102a-2", "untitled:a:2"),
+        ("Title 99 102a-2", "untitled:a:2"),
+        ("98 U.S.C. 101", "untitled:b:1"),
+        ("98 U.S.C. § 101", "untitled:b:1"),
+        ("102a‑2", "untitled:a:2"),
+        ("103a–2", "untitled:a:3"),
+        ("§ 7a-1", "untitled:c:0"),
+        ("7a‑1", "untitled:c:0"),
+        ("8a–1", "untitled:c:1"),
+    ] {
+        let hits = vscode_picker_find(mut c, case.0)?
+        std.test.assert_msg(hits.len() == 1 && hits[0] == case.1,
+            "VS Code picker '${case.0}' expected ['${case.1}'], got ${hits.len()} hits")
+    }
+    // Non-matching title/section combinations stay excluded.
+    assert vscode_picker_find(mut c, "98 102a-2")?.is_empty()
+    assert vscode_picker_find(mut c, "Title 98 102a-2")?.is_empty()
+    c.shutdown()?
+}
+
+test "Workspace symbols track edits, closed drafts and excluded documents" {
+    let c = heme.TestClient.new(server()?)?
+    let a = "untitled:a"
+    c.open(a, "uslaw", "Title 99\n\n🪐 Sky.\n  § 1. Star")?
+    c.open("untitled:x.jplaw", "uslaw", "Title 99\n§ 2. Reserved")?
+    c.open("untitled:notes", "plaintext", "Title 99\n§ 3. Plain")?
+    assert found(mut c, "")? == "Title 99 · 99 U.S.C. § 1: § 1. Star @ untitled:a:3\n"
+    let range = c.workspace_symbols("star")?.get()?[0].location.range.get()?
+    assert range == heme.Range { start: pos(3, 2), end: pos(3, 5) }
+    let title = c.find(a, "Title 99\n")?
+    c.change(a, move [heme.TextEdit { range: title, new_text: "" }])?
+    assert found(mut c, "")? == "§ 1: § 1. Star @ untitled:a:2\n"
+    c.close(a)?
+    assert found(mut c, "")?.is_empty()
+    c.shutdown()?
+}
+
+test "The registered handlers pass validation and a broken set names its field" {
+    handlers().validate()?
+    assert (try server()).is_ok()
+    let broken = handlers()
+    broken.document_symbols = .None
+    assert (try broken.validate()) is .Err(e) && e.field == "document_symbol_label"
+}

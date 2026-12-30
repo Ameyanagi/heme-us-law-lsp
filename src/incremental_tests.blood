@@ -97,7 +97,7 @@ test "Incremental indices match fresh scans after arbitrary Unicode edits" (seed
 }
 
 test "Versioned diagnostics match a full rebuild through peer edits, invalidation and recovery" {
-    let live = server()
+    let live = server()?
     let baseline = heme.Server.new(move Library {}, move heme.Handlers<Library> {
         analyze: .Some(rebuild), removed: .Some(removed)
     })
