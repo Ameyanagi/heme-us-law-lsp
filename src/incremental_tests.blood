@@ -79,7 +79,8 @@ test "Incremental indices match fresh scans after arbitrary Unicode edits" (seed
                   "§ 1. Test", "§ 102‑a", "See 97 USC\r", "42 C.F.R.\n", " and § 1", "\u{feff}", ".", "4",
                   " (Supp. V) and ", "et seq.", "§ 10,\r", "Pub. L. 115-8,", "(", ")", "§ 8–a. Sky", "or ",
                   " section 101 of title 98", " of this title.", "§ 1‐2", "\nof title 98.", "of the Trial Act.",
-                  "§ 2 and § 3", ", title 98", "\nCode of Federal Regulations.", "[title 98]", "The agency violated"]
+                  "§ 2 and § 3", ", title 98", "\nCode of Federal Regulations.", "[title 98]", "The agency violated",
+                  " and\n§ 3 of title 98.", "\r\nand § 4 of the Trial Act.", " (see 99 USC § 3)\nand § 5"]
     let previous = sample("uslaw", text, enc)
     let index = scan(previous)
     for _ in 0..12 {

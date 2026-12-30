@@ -241,7 +241,7 @@ priv fn scan_line(mut outline: Outline, doc: heme.Document, number: u64, line: s
                 at = hit.end
                 continue
             }
-        } else if split_source(doc, number, line, hit.end) {
+        } else if split_source(doc, number, line, hit.end, false) {
             rejected.end = hit.end
             at = hit.end
             continue

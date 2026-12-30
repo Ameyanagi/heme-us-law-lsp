@@ -119,3 +119,36 @@ test "Late qualifiers agree across definitions, hover, references and partial ed
     assert c.completion(a, pos(2, 6))?.get()?.items[0].detail == .Some("Remote")
     c.shutdown()?
 }
+
+test "A trailing source on a wrapped list cannot leave a bare first item local" {
+    for join in [" and\n", ",\r\n", "\nand ", " through\r", "\n, or "] {
+        let start = "${US_DRAFT}See § 102"
+        for tail in ["§ 103 of title 98.", "§ 103, § 104, title 98.", "§ 103 of the Trial Act.", "(b) of title 98."] {
+            let text = "$start$join$tail"
+            let doc = sample("uslaw", text, .Utf16)
+            let outline = scan(doc)
+            std.test.assert_msg(entry_at(outline, pos(2, 7), .Token).is_none(), text)
+            std.test.assert_msg(prefix_at(doc, pos(2, 7), "See § 1", outline).is_none(), text)
+        }
+    }
+}
+
+test "An edit after a hard-wrapped connector invalidates only the unresolved preceding item" {
+    for prefix in ["See § 102 and", "See § 101 and § 102,", "See 97 USC § 102 and"] {
+        let explicit = prefix.contains("USC")
+        let start = "$US_DRAFT$prefix\n§ 103"
+        let previous = sample("uslaw", "$start.", .Utf16)
+        let index = scan(previous)
+        let at = pos(2, heme.utf16_len(prefix[..prefix.rfind("§")?]) + 2)
+        assert entry_at(index, at, .Token).is_some()
+        for tail in [" of title 98.", ".", " of the Trial Act.", "."] {
+            let next = sample("uslaw", "$start$tail", .Utf16)
+            assert reuse(mut index, previous, next)
+            compare_scan(index, next)
+            let found = entry_at(index, at, .Token)
+            assert found.is_some() == (explicit || tail == ".")
+            if explicit { assert found.get()?.key == "US:97#102" }
+            previous = move next
+        }
+    }
+}

@@ -112,6 +112,9 @@ of bare signs. Both numbers in `See § 101 and § 102 of title 98` belong
 to title 98. A title explicitly written before an earlier item stays
 with that item. Keep a trailing source on the same line. A hard wrap
 before `of title 98` or inside the source can prevent navigation.
+The scanner checks one following line for a shared source, including
+after a list connector. In longer wrapped lists, put the title before
+the first section or repeat it for each item.
 A wrapped reference stays out of Outline. After unfinished prose such
 as `The agency violated`, a line starting with `§ 102. The court agreed.`
 is skipped because it could be a reference. Use a blank line before

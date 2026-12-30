@@ -82,17 +82,46 @@ priv fn direct_suffix(line: str, local: str, required: bool, mut hit: Citation) 
     true
 }
 
+// Read the rest of a joined list in order, without extending the
+// originating citation's range. On a continuation line the first item
+// can be another pinpoint, e.g. "(b) of title 98".
+priv fn list_tail(line: str, start: u64, local: str) -> Option<Citation> {
+    let item = start
+    while item < line.len() {
+        let at = if line.matches_at(item, "§") {
+            section_end(line, spaces(line, item + "§".len()), .Citation)?
+        } else { item }
+        let end = pinpoint_end(line, at)
+        if end == item { return .None }
+        let next = Citation { id: "", end }
+        if !direct_suffix(line, local, false, mut next) { return .None }
+        if next.next_sign == 0 { return .Some(move next) }
+        item = next.next_sign
+    }
+    .None
+}
+
 // A source split across lines is outside this grammar. Never complete
 // or index the first line as if a source on the next line did not exist.
-priv fn split_source(doc: heme.Document, number: u64, line: str, end: u64) -> bool {
+// Only a bare list risks inheriting a later item's trailing source.
+priv fn split_source(doc: heme.Document, number: u64, line: str, end: u64, bare: bool) -> bool {
     let at = spaces(line, end)
     let comma = line.matches_at(at, ",")
-    if at != line.len() && (!comma || spaces(line, at + 1) != line.len()) { return false }
+    if at != line.len() && (!comma || spaces(line, at + 1) != line.len()) {
+        if !bare || joined_item(line, at) != .Some(line.len()) { return false }
+    }
     let .Some(next) = doc.line(number + 1) else { return false }
     let lead = line_lead(next, number + 1)
     if lead == next.len() { return false }
     if after_word(next, lead, "of").is_some() || after_word(next, lead, "title").is_some() { return true }
-    comma && other_source(next, lead)
+    if comma && other_source(next, lead) { return true }
+    if !bare { return false }
+    let item = joined_item(next, lead) ?? lead
+    if at == line.len() && item == lead { return false }
+    if !next.matches_at(item, "§") && !next.matches_at(item, "(") { return false }
+    // Only the presence of a qualifier matters, including "of this title".
+    let .Some(tail) = list_tail(next, item, "") else { return true }
+    !tail.inherit_title
 }
 
 // Inspect a joined list once, from its first unqualified item. Later
@@ -101,24 +130,16 @@ priv fn split_source(doc: heme.Document, number: u64, line: str, end: u64) -> bo
 priv fn resolve_title(doc: heme.Document, number: u64, line: str, local: str,
     source: SignSource, mut hit: Citation) -> bool {
     if !hit.inherit_title {
-        return accepts_suffix(source, hit.scope) && !split_source(doc, number, line, hit.end)
+        return accepts_suffix(source, hit.scope) && !split_source(doc, number, line, hit.end, false)
     }
     hit.scope = source.scope.clone()
     let end = hit.end
-    if !source.inherited && source.scope.is_empty() {
-        let item = hit.next_sign
-        while item > 0 {
-            let digits = spaces(line, item + "§".len())
-            let .Some(stop) = section_end(line, digits, .Citation) else { return false }
-            let next = Citation { id: "", end: pinpoint_end(line, stop) }
-            if !direct_suffix(line, local, false, mut next) { return false }
-            item = next.next_sign
-            end = next.end
-            if !next.inherit_title {
-                hit.scope = move next.scope
-                break
-            }
-        }
+    let bare = !source.inherited && source.scope.is_empty()
+    if bare && hit.next_sign > 0 {
+        let .Some(tail) = list_tail(line, hit.next_sign, local) else { return false }
+        end = tail.end
+        bare = tail.inherit_title
+        if !bare { hit.scope = move tail.scope }
     }
-    !split_source(doc, number, line, end)
+    !split_source(doc, number, line, end, bare)
 }
