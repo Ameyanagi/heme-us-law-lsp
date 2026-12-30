@@ -42,7 +42,8 @@ test "An explicitly conflicting filename stays out of all providers and peer dia
     let target = "file:///target.uslaw"
     c.open(target, "uslaw", "Title 99\n§ 1. Map")?
     for file in ["file:///draft.jplaw", "file:///draft.JpLaw", "untitled:test.jplaw", "file:///x.jplaw?v=2",
-                 "file:///x.jplaw#draft", "file:///x%2Ejplaw"] {
+                 "file:///x.jplaw#draft", "file:///x%2Ejplaw", "file:///100%/draft%2Ejplaw",
+                 "file:///🪐/%zz%2e%4a%50%4c%41%57?x=1", "untitled:ñ%2eJ%50l%61w#draft"] {
         c.open(file, "uslaw", "Title 99\n§ 1. Duplicate\nSee § 1.")?
         assert c.messages().is_empty()
         c.replace(file, "Title 99\n§ 1. Still a duplicate\nSee § 1.")?
@@ -68,4 +69,11 @@ test "Explicit uslaw selection enables neutral filenames and unsaved drafts" {
     assert c.definition(note, pos(0, 6))?.get()?[0].uri == file
     assert c.symbols(file)?.get()?.len() == 1
     c.shutdown()?
+}
+
+test "Reserved URI suffix checks decode only once and ignore fragments" {
+    for path in ["file:///draft.txt?v=%2ejplaw", "file:///draft%252Ejplaw", "file:///draft#x.jplaw",
+                 "file:///star.jplaw.txt", "file:///100%/draft%2Etxt", "file:///🪐🪐🪐.uslaw"] {
+        std.test.assert_msg(!reserved_uri(path), path)
+    }
 }

@@ -3,18 +3,24 @@ namespace uslawls
 // Accept an explicit mode on neutral filenames and untitled drafts.
 // A reserved extension remains out of scope even if a client forces
 // uslaw. Compare the URI path without a query or fragment.
+priv const RESERVED_SUFFIX: str = ".jplaw"
+
 priv fn reserved_name(path: [u8]) -> bool {
-    let suffix = ".jplaw"
-    path.len() >= suffix.len() &&
-        std.bytes.eq_ignore_ascii_case(path, path.len() - suffix.len(), path.len(), suffix)
+    path.len() >= RESERVED_SUFFIX.len() &&
+        std.bytes.eq_ignore_ascii_case(path, path.len() - RESERVED_SUFFIX.len(), path.len(), RESERVED_SUFFIX)
 }
 
 priv fn reserved_uri(uri: str) -> bool {
     let end = std.bytes.find_any2(uri, '?', '#') ?? uri.len()
     let path = uri[..end]
     if reserved_name(path) { return true }
-    if !path.contains("%") { return false }
-    let .Ok(decoded) = try std.enc.percent_decode_bytes(path) else { return false }
+    // Each ASCII byte needs at most three URI bytes. A malformed escape
+    // in an earlier directory must not hide an encoded extension.
+    let start = path.floor_char_boundary(path.len() - std.num.min(path.len(), 3 * RESERVED_SUFFIX.len()))
+    let tail = path[start..]
+    if !tail.contains("%") { return false }
+    let decoded = ""
+    std.enc.push_percent_decode_lossy(mut decoded, tail)
     reserved_name(decoded)
 }
 
