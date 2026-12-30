@@ -25,7 +25,10 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: shellcheck scripts/*.sh
-      - run: scripts/package.sh
+      - name: Package with a local draft that the installed-file check must not find
+        run: |
+          printf '%s\n' 'Synthetic scratch draft' > editors/vscode/unrelated.uslaw
+          scripts/package.sh
       - run: blood check --frozen
       - run: blood test --frozen --engine native
       - run: blood test --frozen --engine vm

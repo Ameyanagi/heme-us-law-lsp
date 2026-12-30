@@ -1,6 +1,22 @@
-test.cjs
-package-lock.json
-node_modules/**/*.map
-node_modules/**/*.ts
-node_modules/**/test/**
-node_modules/**/tests/**
+# Keep workspace files and local drafts out of the extension.
+**
+!README.md
+!LICENSE.txt
+!package.json
+!package.nls.json
+!package.nls.ja.json
+!extension.cjs
+!uslaw-language-configuration.json
+!bin/heme-us-law-lsp
+!examples/observatory.uslaw
+!examples/station.uslaw
+
+# vsce selects production dependencies. Keep runtime code and notices.
+!node_modules/**/*.js
+!node_modules/**/*.cjs
+!node_modules/**/*.mjs
+!node_modules/**/package.json
+!node_modules/**/LICENSE
+!node_modules/**/LICENSE.md
+!node_modules/**/License.txt
+!node_modules/**/thirdpartynotices.txt

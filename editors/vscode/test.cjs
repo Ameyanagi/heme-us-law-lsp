@@ -127,6 +127,14 @@ async function checkCommands(extension) {
   assert.ok([standard['command.openExample'], japanese['command.openExample']].includes(label))
   assert.match(japanese['command.openExample'], /米国法典の例を開く/)
   assert.deepEqual((await fs.readdir(path.join(extension.extensionPath, 'examples'))).sort(), files)
+  if (extension.extensionPath !== __dirname) {
+    const names = (await fs.readdir(extension.extensionPath)).filter(name => name !== '.vsixmanifest')
+    assert.deepEqual(names.sort(), [
+      'LICENSE.txt', 'bin', 'examples', 'extension.cjs', 'node_modules', 'package.json', 'package.nls.ja.json',
+      'package.nls.json', 'readme.md', 'uslaw-language-configuration.json'
+    ].sort(), 'only extension runtime files and notices belong in a VSIX')
+    assert.deepEqual(await fs.readdir(path.join(extension.extensionPath, 'bin')), ['heme-us-law-lsp'])
+  }
 }
 
 async function jumpToBracket(doc, pair) {
