@@ -1,0 +1,54 @@
+namespace uslawls
+
+priv fn sample(language: str, text: str, encoding: heme.Encoding) -> heme.Document {
+    heme.Document.new("file:///draft", language.clone(), 1, text.clone(), encoding)
+}
+
+test "US scope and the negotiated encoding apply to every citation on a line" {
+    let line = "🪐 see § 5(a), également 88 U.S.C. § 5(a) or 99 U.S.C. 5."
+    for enc in [heme.Encoding.Utf16, heme.Encoding.Utf8, heme.Encoding.Utf32] {
+        let doc = sample("uslaw", "Title 99\r\n  §5. Test\r\n$line", enc)
+        let outline = scan(doc)
+        assert outline.scope == "US:99"
+        assert outline.entries.len() == 4
+        assert outline.entries[0].key == outline.entries[1].key
+        assert outline.entries[0].key != outline.entries[2].key
+        assert outline.entries[0].key == outline.entries[3].key
+        let .Some(first) = outline.entries[0].heading else { assert false; return }
+        assert first.label == "§5"
+        assert first.detail == "Test"
+        let pos = outline.entries[2].range.start
+        assert pos.character == enc.units("🪐 see § 5(a), également ")
+        assert entry_at(outline, pos, .Token).is_some()
+        assert entry_at(outline, outline.entries[2].range.end, .Token).is_none()
+        assert entry_at(outline, outline.entries[2].range.end, .Caret).is_some()
+        assert duplicates(outline).is_empty()
+    }
+}
+
+test "Other document types and unrecognized headings stay silent" {
+    assert scan(sample("plaintext", "§1. Draft\nSee § 1.", .Utf16)).entries.is_empty()
+    let plain = scan(sample("uslaw", "Notes\nTitle 1\n§ 4.2\n21 CFR § 4.\n§§ 4 and 5", .Utf16))
+    assert plain.scope.is_empty()
+    assert plain.entries.is_empty()
+}
+
+test "Partial citations retain nonoverlapping, reversible Unicode ranges" (seed: u64, mut t: std.Tape) {
+    let chunks = ["§", "§4.", "🪐", "USC", "U.S.C.", "section ", "§ 10", "(B)", "３", "1", "12", "（", "）",
+                  " ", " ", "\r", "\n", "–", "á", " |", "Pub. L.", "Title ", " (see ", ")", "§1(2)",
+                  " and ", " - ", "99 U. S. C. ", "§ 1 of title ", "of the Code", "(Supp. V)"]
+    let text = "Title 98—🪐\r\n§1. Sky\n"
+    for _ in 0..40 { text.push(chunks[t.pick(chunks.len())]) }
+    let enc: heme.Encoding = match seed % 3 { 0 => .Utf16, 1 => .Utf8, _ => .Utf32 }
+    let doc = sample("uslaw", text, enc)
+    let outline = scan(doc)
+    let last = 0u64
+    for e in outline.entries {
+        let .Some(a) = doc.offset_at(e.range.start) else { assert false; return }
+        let .Some(b) = doc.offset_at(e.range.end) else { assert false; return }
+        assert a >= last
+        assert a < b
+        assert doc.range(a, b) == .Some(e.range)
+        last = b
+    }
+}

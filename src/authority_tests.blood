@@ -1,0 +1,160 @@
+namespace uslawls
+
+// Query the same source for an already written and a partly typed citation.
+priv fn expect_source(text: str, prefix: str, key: str, scope: str)
+    needs { std.test.Asserts } {
+    let doc = sample("uslaw", text, .Utf16)
+    let index = scan(doc)
+    let line = doc.line_count() - 1
+    let point = heme.Position { line, character: heme.utf16_len(prefix) }
+    let hit = entry_at(index, point, .Caret)
+    let suggestion = prefix_at(doc, point, prefix, index)
+    std.test.assert_msg(hit.is_some() == !key.is_empty(), text)
+    std.test.assert_msg(suggestion.is_some() == !key.is_empty(), text)
+    if hit is .Some(e) {
+        std.test.assert_eq_str(text, e.key, key)
+    }
+    if suggestion is .Some(s) {
+        std.test.assert_eq_str(text, s.scope, scope)
+    }
+}
+
+test "A repeated section sign inherits a US Code title in a citation list" {
+    for left in ["See 98 U.S.C. § 101 and ", "98 USC 101, ", "98 U.S.C. § 101(a), or ",
+                 "§ 101 of title 98 through ", "97 USC § 101 and 98 U.S.C. § 103 to "] {
+        expect_source("Title 99\n${left}§ 102.", "${left}§ 1", "US:98#102", "US:98")
+    }
+    for left in ["98 U.S.C. § 101. See ", "97 U.S.C. § 101 and 99 U.S.C. ", "UCC § 101 or 99 USC "] {
+        expect_source("Title 99\n${left}§ 102.", "${left}§ 1", "US:99#102", "US:99")
+    }
+    let start = "98 USC § 101 and § 1"
+    expect_source("Title 99\n${start}02 of title 97.", start, "US:97#102", "US:97")
+    expect_source("Title 99\n${start}02 of this title.", start, "US:99#102", "US:99")
+}
+
+test "An unknown US authority cannot leak local navigation into the rest of a citation list" {
+    for left in ["42 C.F.R. § 101 and ", "UCC § 101 or ", "Example Act § 101 to ",
+                 "Example Manual § 101, § 103 and ", "97 U.S.C. § 101 as well as in "] {
+        expect_source("Title 99\n§ 102. Local\n${left}§ 102", "${left}§ 1", "", "")
+    }
+}
+
+test "A wrapped US citation respects the preceding authority, lead-in or blank line" {
+    for ending in ["\n", "\r", "\r\n"] {
+        let head = "Title 99${ending}§ 102. Local${ending}"
+        expect_source("${head}See 98 U.S.C.${ending}§ 102(a).", "§ 1", "US:98#102", "US:98")
+        expect_source("${head}See 42 C.F.R.${ending}§ 102(a).", "§ 1", "", "")
+        expect_source("${head}See 98 U.S.C.${ending}${ending}§ 102(a).", "§ 1", "US:99#102", "US:99")
+        let text = "${head}The rule is stated in${ending}§ 102. The Secretary acts."
+        let outline = scan(sample("uslaw", text, .Utf16))
+        assert outline.headings.len() == 1 && outline.entries.len() == 2
+        assert outline.entries[0].key == outline.entries[1].key
+    }
+}
+
+test "A nonbreaking hyphen remains inside a section number and a completion edit" {
+    let doc = sample("uslaw", "Title 99\n§ 102. Base\n§ 102‑a. Branch\nSee § 102‑a.", .Utf16)
+    let index = scan(doc)
+    assert index.headings.len() == 2
+    assert index.entries[1].key == "US:99#102-a"
+    assert index.entries[2].key == "US:99#102-a"
+    let point = heme.Position { line: 3, character: 10 }
+    let .Some(edit) = prefix_at(doc, point, "See § 102‑", index) else { assert false; return }
+    assert edit.number == "102-"
+    assert edit.range.end.character == 11
+}
+
+priv fn edit_lead(version: u64, text: str) -> str {
+    let raw = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a","version":VERSION},"contentChanges":[{"range":{"start":{"line":1,"character":0},"end":{"line":2,"character":0}},"text":TEXT}]}}"#
+    raw.replace("VERSION", "$version").replace("TEXT", std.json.encode("$text\n"))
+}
+
+test "Editing the preceding line retargets wrapped references, completions and peer diagnostics" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "uslaw", "Title 99\nSee 98 U.S.C.\n§ 102. Wrapped"))?
+    let _ = s.handle(opened("b", "uslaw", "Title 98\n§ 102. Remote"))?
+    let _ = s.handle(opened("c", "uslaw", "Title 99\n§ 102. Peer"))?
+    let jump = query("definition", 2, 3)
+    let suggest = line_completion(2, 3)
+    assert locations_in(s.handle(jump)?)?[0].uri == "file:///b"
+    assert completions_in(s.handle(suggest)?)?.items[0].detail == .Some("Remote")
+    let external = s.handle(edit_lead(2, "42 C.F.R."))?
+    assert external.len() == 1 && warnings_in(external, "a")?.is_empty()
+    assert s.handle(jump)?[0].to_str()?.contains(r#""result":null"#)
+    assert s.handle(suggest)?[0].to_str()?.contains(r#""result":null"#)
+    let heading = s.handle(edit_lead(3, ""))?
+    assert warnings_in(heading, "a")?.len() == 1 && warnings_in(heading, "c")?.len() == 1
+    let continuation = s.handle(edit_lead(4, "The rule is stated in"))?
+    assert warnings_in(continuation, "a")?.is_empty() && warnings_in(continuation, "c")?.is_empty()
+    assert locations_in(s.handle(jump)?)?[0].uri == "file:///c"
+    assert completions_in(s.handle(suggest)?)?.items[0].detail == .Some("Peer")
+    let restored = s.handle(edit_lead(5, "See 98 U.S.C."))?
+    assert restored.len() == 1
+    assert locations_in(s.handle(jump)?)?[0].uri == "file:///b"
+}
+
+test "An alternate edition or code after a numeric US title blocks navigation and completion" {
+    for other in ["U.S.C.A.", "U.S.C.S.", "U.S.C. App.", "C. F. R.", "Code of Federal Regulations"] {
+        let doc = sample("uslaw", "Title 99\nsection 101 of title 98, $other", .Utf16)
+        assert scan(doc).entries.is_empty()
+        expect_source("Title 99\nSee § 101 of title 98, $other", "See § 1", "", "")
+    }
+}
+
+test "A UTF-8 signature on the first line preserves title, heading and selection columns" {
+    for enc in [heme.Encoding.Utf16, heme.Encoding.Utf8, heme.Encoding.Utf32] {
+        let bom = "\u{feff}"
+        let titled = scan(sample("uslaw", "${bom}Title 99\r\n§ 102. Sky", enc))
+        assert titled.scope == "US:99" && titled.headings.len() == 1
+        let local = scan(sample("uslaw", "${bom}§ 102. Sky", enc))
+        assert local.headings.len() == 1
+        assert local.entries[0].range.start.character == enc.units(bom)
+    }
+}
+
+test "US references to this title need a clear lead-in or a fresh clause" {
+    for prefix in ["old ", "the former ", "superseded ", "amended ", "the prior ", "Example Manual "] {
+        let doc = sample("uslaw", "Title 99\n§ 101. Light\n${prefix}section 101 of this title.", .Utf16)
+        assert scan(doc).entries.len() == 1
+    }
+    for prefix in ["", "See ", "Pursuant to ", "as provided in ", "The map follows ", "under ", "under this rule, see "] {
+        let doc = sample("uslaw", "Title 99\n${prefix}section 101 of this title.", .Utf16)
+        let indexed = scan(doc)
+        assert indexed.entries.len() == 1 && indexed.entries[0].key == "US:99#101"
+    }
+}
+
+test "A spelled section cannot inherit an incompatible prefix or rejected list" {
+    for phrase in ["42 C.F.R. section 101 of title 98.", "42 C.F.R. § 101 and section 101 of this title.",
+                   "97 USC section 101 of title 98.", "Old section 101 of title 98.",
+                   "See Pub. L. 110-5,\nsection 101 of this title.", "UCC section 101 of title 98."] {
+        let draft = scan(sample("uslaw", "Title 99\n$phrase", .Utf16))
+        std.test.assert_msg(draft.entries.is_empty(), phrase)
+    }
+}
+
+test "A spelled section keeps valid titles and fresh sentence boundaries" {
+    for phrase in ["See section 101 of title 98.", "98 USC section 101 of title 98.",
+                   "42 C.F.R. § 101. See section 101 of title 98.", "See 98 USC\nsection 101 of title 98."] {
+        let draft = scan(sample("uslaw", "Title 99\n$phrase", .Utf16))
+        std.test.assert_msg(draft.entries.len() == 1 && draft.entries[0].key == "US:98#101", phrase)
+    }
+}
+
+test "A foreign prefix cannot override this title on the same citation" {
+    for phrase in ["98 USC § 101 of this title.", "98 USC section 101 of this title.",
+                   "98 USC 101 of this title.", "98 USC\n§ 101 of this title."] {
+        let draft = scan(sample("uslaw", "Title 99\n$phrase", .Utf16))
+        std.test.assert_msg(draft.entries.is_empty(), phrase)
+    }
+    expect_source("Title 99\n98 USC § 101 of this title.", "98 USC § 1", "", "")
+    expect_source("Title 99\n99 USC § 101 of this title.", "99 USC § 1", "US:99#101", "US:99")
+}
+
+test "An unsupported dash cannot truncate a section number to the base heading" {
+    for dash in ["‐", "‒", "−", "－", "﹣", "\u{ad}"] {
+        expect_source("Title 99\n§ 101. Local\nSee § 101${dash}2.", "See § 10", "", "")
+    }
+}

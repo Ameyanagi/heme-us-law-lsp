@@ -1,0 +1,134 @@
+namespace uslawls
+
+priv const INIT: str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#
+priv const READY: str = r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#
+priv const CLOSE: str = r#"{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///b"}}}"#
+
+priv fn opened(file: str, lang: str, content: str) -> str {
+    let raw = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///FILE","languageId":"LANG","version":1,"text":CONTENT}}}"#
+    raw.replace("FILE", file).replace("LANG", lang).replace("CONTENT", std.json.encode(content))
+}
+
+priv fn query(method: str, line: u64, character: u64) -> str {
+    let raw = r#"{"jsonrpc":"2.0","id":"q","method":"textDocument/METHOD","params":{"textDocument":{"uri":"file:///a"},"position":{"line":LINE,"character":COLUMN},"context":{"includeDeclaration":true}}}"#
+    raw.replace("METHOD", method).replace("LINE", "$line").replace("COLUMN", "$character")
+}
+
+priv fn locations_in(result: Vec<std.bytes.Bytes>) -> Vec<heme.Location> fails { std.json.Bad } {
+    std.json.Cursor.new(result[0]).field("result")?.decode<Vec<heme.Location>>()?
+}
+
+test "Definitions and references follow only matching US Code titles" {
+    let s = server()
+    let init = s.handle(INIT)?
+    let caps = std.json.Cursor.new(init[0]).field("result")?.field("capabilities")?
+    assert caps.field("textDocumentSync")?.field("change")?.as_u64()? == 2
+    assert caps.field("hoverProvider")?.as_bool()?
+    assert caps.field("referencesProvider")?.as_bool()?
+    assert caps.field("definitionProvider")?.as_bool()?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "uslaw", "Title 99\n§1. Sky\n🪐 See 98 U.S.C. § 1(a).\nSee §1 and 97 U.S.C. § 1."))?
+    let _ = s.handle(opened("b", "uslaw", "Title 98\n§1. Orbit\nSee §1."))?
+    let target = query("definition", 2, 12)
+    let found = locations_in(s.handle(target)?)?
+    assert found.len() == 1
+    assert found[0].uri == "file:///b"
+    assert found[0].range.start.line == 1
+    assert s.handle(query("hover", 2, 18))?[0].to_str()?.contains("Orbit")
+    let refs = query("references", 2, 12)
+    assert locations_in(s.handle(refs)?)?.len() == 3
+    let uses = locations_in(s.handle(refs.replace("true", "false"))?)?
+    assert uses.len() == 2
+    assert uses[0].range.start.character == 7
+    assert locations_in(s.handle(query("definition", 3, 5))?)?[0].uri == "file:///a"
+    assert s.handle(query("definition", 3, 13))?[0].to_str()?.contains(r#""result":null"#)
+    let _ = s.handle(CLOSE)?
+    assert s.handle(target)?[0].to_str()?.contains(r#""result":null"#)
+}
+
+test "Unidentified US drafts stay local, explicit targets track edits and invalidation" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "uslaw", "§ 8. Draft\nSee § 8-2.\nSee 98 U.S.C. § 8-2(a)."))?
+    let _ = s.handle(opened("b", "uslaw", "Title 98\n§ 8-2. Star map"))?
+    let _ = s.handle(opened("c", "uslaw", "§ 8-2. Another draft"))?
+    let target = query("definition", 2, 6)
+    assert s.handle(query("definition", 1, 4))?[0].to_str()?.contains(r#""result":null"#)
+    assert locations_in(s.handle(target)?)?[0].uri == "file:///b"
+    let edit = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///b","version":2},"contentChanges":[{"range":{"start":{"line":1,"character":4},"end":{"line":1,"character":5}},"text":"3"}]}}"#
+    let _ = s.handle(edit)?
+    assert s.handle(target)?[0].to_str()?.contains(r#""result":null"#)
+    let undo = edit.replace(r#""version":2"#, r#""version":3"#).replace(r#""text":"3""#, r#""text":"2""#)
+    let _ = s.handle(undo)?
+    assert locations_in(s.handle(target)?)?.len() == 1
+    let bad = undo.replace(r#""version":3"#, r#""version":4"#).replace(r#""line":1"#, r#""line":19"#)
+    let _ = s.handle(bad)?
+    assert s.handle(target)?[0].to_str()?.contains(r#""result":null"#)
+}
+
+priv fn warnings_in(replies: Vec<std.bytes.Bytes>, file: str) -> Vec<heme.Diagnostic>
+    needs { std.test.Asserts } fails { std.json.Bad } {
+    for reply in replies {
+        let root = std.json.Cursor.new(reply)
+        if root.field("method")?.as_str()? != "textDocument/publishDiagnostics" { continue }
+        let params = root.field("params")?
+        if params.field("uri")?.as_str()? == "file:///$file" {
+            return params.field("diagnostics")?.decode<Vec<heme.Diagnostic>>()?
+        }
+    }
+    std.test.fail_msg("Missing diagnostic publication for file:///$file")
+    []
+}
+
+test "Duplicate numbers across named drafts refresh both peers after close or a changed title" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "uslaw", "Title 99\n§2. Sky\nSee §2."))?
+    let other = opened("b", "uslaw", "Title 99\n§2. Sea")
+    let conflicts = s.handle(other)?
+    for file in ["a", "b"] {
+        let warnings = warnings_in(conflicts, file)?
+        assert warnings.len() == 1
+        assert warnings[0].code == .Some("ambiguous-heading")
+        assert warnings[0].range.start.line == 1
+    }
+    assert locations_in(s.handle(query("definition", 2, 4))?)?.len() == 2
+    assert s.handle(query("hover", 2, 4))?[0].to_str()?.contains("2 matching headings")
+    assert warnings_in(s.handle(CLOSE)?, "a")?.is_empty()
+    assert locations_in(s.handle(query("definition", 2, 4))?)?.len() == 1
+    let _ = s.handle(other)?
+    let updated = s.handle(r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///b","version":2},"contentChanges":[{"text":"Title 98\n§2. Sea"}]}}"#)?
+    assert warnings_in(updated, "a")?.is_empty()
+    assert warnings_in(updated, "b")?.is_empty()
+}
+
+test "Invalidation clears peer ambiguity, full refresh restores it, and a second close is harmless" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "uslaw", "Title 99\n§ 2. Map"))?
+    let _ = s.handle(opened("b", "uslaw", "Title 99\n§2. Sky"))?
+    let bad = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///b","version":2},"contentChanges":[{"range":{"start":{"line":9,"character":0},"end":{"line":9,"character":1}},"text":"?!"}]}}"#
+    let first = s.handle(bad)?
+    assert warnings_in(first, "a")?.is_empty()
+    let restored = s.handle(r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///b","version":3},"contentChanges":[{"text":"Title 99\n§ 2. Sky"}]}}"#)?
+    assert warnings_in(restored, "a")?.len() == 1
+    let again = s.handle(bad.replace(r#""version":2"#, r#""version":4"#))?
+    assert warnings_in(again, "a")?.is_empty()
+    assert s.handle(CLOSE)?.is_empty()
+    assert s.handle(CLOSE)?.is_empty()
+}
+
+test "Navigation accepts a caret at the citation end while hover stays inside the token" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "uslaw", "§ 123. Night\n🪐 See § 123(a)."))?
+    let end = heme.utf16_len("🪐 See § 123(a)")
+    assert locations_in(s.handle(query("definition", 1, end))?)?[0].range.start.line == 0
+    assert locations_in(s.handle(query("references", 1, end))?)?.len() == 2
+    assert s.handle(query("hover", 1, end))?[0].to_str()?.contains(r#""result":null"#)
+    assert s.handle(query("definition", 1, end + 1))?[0].to_str()?.contains(r#""result":null"#)
+}

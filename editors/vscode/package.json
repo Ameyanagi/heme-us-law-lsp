@@ -1,0 +1,63 @@
+{
+  "name": "heme-us-law",
+  "displayName": "Heme US Law",
+  "description": "%description%",
+  "version": "0.1.0",
+  "publisher": "ameyanagi",
+  "private": true,
+  "license": "(MIT OR Apache-2.0)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ameyanagi/heme-us-law-lsp.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "main": "./extension.cjs",
+  "activationEvents": [
+    "onLanguage:uslaw",
+    "onCommand:heme-us-law.openExample"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "%localOnly%"
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "heme-us-law.openExample",
+        "category": "Heme US Law",
+        "title": "%command.openExample%"
+      }
+    ],
+    "configurationDefaults": {
+      "[uslaw]": {
+        "editor.wordWrap": "on"
+      }
+    },
+    "languages": [
+      {
+        "id": "uslaw",
+        "aliases": [
+          "US Code draft"
+        ],
+        "extensions": [
+          ".uslaw"
+        ],
+        "configuration": "./uslaw-language-configuration.json"
+      }
+    ]
+  },
+  "dependencies": {
+    "vscode-languageclient": "12.0.0"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1"
+  }
+}

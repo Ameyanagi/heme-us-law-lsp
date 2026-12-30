@@ -1,0 +1,6 @@
+test.cjs
+package-lock.json
+node_modules/**/*.map
+node_modules/**/*.ts
+node_modules/**/test/**
+node_modules/**/tests/**

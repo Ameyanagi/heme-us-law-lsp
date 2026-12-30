@@ -1,0 +1,71 @@
+namespace uslawls
+
+priv struct Prefix {
+    range: heme.Range
+    typed: str
+    number: str
+    scope: str
+}
+
+// Use the typed prefix for filtering. Replace the whole section number
+// while preserving the qualifier, any pinpoint and the surrounding prose.
+priv fn prefix_at(doc: heme.Document, pos: heme.Position, before: view str, local: Outline) -> Option<Prefix> {
+    let line = doc.line(pos.line)?
+    let cursor = before.len()
+    let .Ok(start) = try before.rfind("§") else { return .None }
+    let digits = spaces(line, start + "§".len())
+    let stop = if digits < line.len() && std.text.is_ascii_digit(line.byte(digits)) {
+        section_end(line, digits, .Completion)?
+    } else { cursor }
+    let number = before[std.num.min(digits, cursor)..].clone()
+    for c in number.chars() {
+        if c != '-' && c != '–' && c != '‑' && (c > 127 || !std.text.is_ascii_alnum(c.to_u8())) { return .None }
+    }
+    let point = heme.Position { line: pos.line, character: pos.character - doc.encoding().units(before[start..]) }
+    let prior = preceding(local, point)
+    let after = if prior is .Some(e) && e.range.end.line == pos.line { doc.line_prefix(e.range.end)?.len() } else { 0 }
+    let trail = trail_at(doc, local, pos.line, before[..start], after, prior)
+    let source = sign_source(doc, pos.line, before[..start], trail, local.scope)?
+    let scope = completion_title(line, start, source, local.scope)?
+    let extra = doc.encoding().units(line[cursor..std.num.max(stop, cursor)])
+    let end = heme.Position { line: pos.line, character: pos.character + extra }
+    .Some(Prefix {
+        range: heme.Range { start: point, end }, typed: before[start..].clone()
+        number: number.replace("–", "-").replace("‑", "-")
+        scope: if scope.is_empty() { local.scope.clone() } else { move scope }
+    })
+}
+
+priv fn completion(mut library: Library, ctx: heme.Context, pos: heme.Position,
+    _trigger: heme.CompletionTrigger) -> heme.Answer<heme.CompletionList> {
+    let doc = ctx.document
+    let .Some(local) = library.files.get_view(doc.uri()) else { return .Empty }
+    let .Some(before) = ctx.line_prefix(pos) else { return .Empty }
+    let .Some(prefix) = prefix_at(doc, pos, before, local) else { return .Empty }
+    // Requery when the typed prefix changes. Clients cannot infer that
+    // ASCII, en dash and nonbreaking hyphen spellings name one number.
+    let list = heme.CompletionList { items: [], is_incomplete: true }
+    let seen = Map.new<str, u64>()
+    for outline in library.files.values_view() {
+        if prefix.scope.is_empty() && outline.uri != doc.uri() { continue }
+        if prefix.scope != outline.scope { continue }
+        for i in outline.headings {
+            let e = outline.entries[i]
+            let .Some(h) = e.heading else { continue }
+            let id = e.key[prefix.scope.len() + 1..]
+            if !id.starts_with(prefix.number) && !h.label.starts_with(prefix.typed) { continue }
+            if seen.get_view(e.key) is .Some(index) {
+                list.items[index].detail = .Some("Multiple matching headings in open drafts.")
+                continue
+            }
+            if list.items.len() >= 100 { return .Value(move list) }
+            seen.insert(e.key.clone(), list.items.len())
+            list.items.push(heme.CompletionItem {
+                label: h.label.clone(), kind: .Reference, detail: .Some(h.detail.clone())
+                filter_text: if h.label.starts_with(prefix.typed) { .None } else { .Some("${prefix.typed} ${h.label}") }
+                text_edit: .Some(heme.TextEdit { range: prefix.range, new_text: h.label.clone() })
+            })
+        }
+    }
+    .Value(move list)
+}

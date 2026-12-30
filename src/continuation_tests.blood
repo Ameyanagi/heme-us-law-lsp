@@ -1,0 +1,162 @@
+namespace uslawls
+
+priv const US_DRAFT: str = "Title 99\n§ 102. Local\n"
+
+test "A second section sign after et seq retains the explicit Code title" {
+    let start = "98 U.S.C. § 101 et seq. and § 1"
+    expect_source("$US_DRAFT${start}02", start, "US:98#102", "US:98")
+}
+
+test "A second section sign after a parenthetical supplement retains the explicit Code title" {
+    let start = "98 U.S.C. § 101 (Supp. V) and § 1"
+    expect_source("$US_DRAFT${start}02", start, "US:98#102", "US:98")
+}
+
+test "An abbreviation in a rejected regulation list cannot restart local navigation" {
+    let start = "45 C.F.R. § 101 et seq. and § 1"
+    expect_source("$US_DRAFT${start}02", start, "", "")
+}
+
+test "A regulation part on a preceding line cannot supply a US Code section" {
+    expect_source("${US_DRAFT}45 C.F.R. part 46,\n§ 102", "§ 1", "", "")
+}
+
+test "A regulation part and a section sign stay outside the Code on one line" {
+    let start = "45 C.F.R. part 46, and § 1"
+    expect_source("$US_DRAFT${start}02", start, "", "")
+}
+
+test "A public law and a hard-wrapped sign cannot create a heading or conflict" {
+    let text = "${US_DRAFT}Pub. L. 110-5,\n§ 102. Stat text"
+    let draft = scan(sample("uslaw", text, .Utf16))
+    assert draft.headings.len() == 1 && draft.repeats.is_empty()
+    expect_source(text, "§ 1", "", "")
+}
+
+test "Balanced nested notes do not end a list but a new sentence does" {
+    for left in ["98 USC § 101 et seq., or ", "98 USC § 101 (Supp. V (draft)) and ", "98 USC § 101 ET SEQ. through "] {
+        expect_source("$US_DRAFT${left}§ 102.", "${left}§ 1", "US:98#102", "US:98")
+    }
+    for left in ["98 USC § 101 (Supp. V). See ", "45 C.F.R. § 101. See ", "45 C.F.R. part 46. See "] {
+        expect_source("$US_DRAFT${left}§ 102.", "${left}§ 1", "US:99#102", "US:99")
+    }
+}
+
+test "Clear US Code comma lists can wrap and keep a foreign title" {
+    expect_source("${US_DRAFT}See 17 U.S.C. § 10,\n§ 102.", "§ 1", "US:17#102", "US:17")
+}
+
+test "A regulation comma list never restarts with a local section" {
+    expect_source("${US_DRAFT}See 40 C.F.R. § 10,\n§ 102.", "§ 1", "", "")
+}
+
+test "Restatement and state sources stay outside the local title over a line break" {
+    for source in ["Restatement (Second) of Contracts", "California Civil Code", "Mass. Gen. Laws ch. 40"] {
+        expect_source("${US_DRAFT}See $source\n§ 102.", "§ 1", "", "")
+    }
+}
+
+test "A public law number on a preceding line is not a US Code lead-in" {
+    expect_source("${US_DRAFT}See Pub. L. 117-58\n§ 102.", "§ 1", "", "")
+}
+
+test "US abbreviation variants do not end unsupported references" {
+    for acronym in ["et seq.", "ed.", "Rev."] {
+        let start = "See 40 C.F.R. § 1.1 $acronym and § 1"
+        expect_source("$US_DRAFT${start}02.", start, "", "")
+    }
+}
+
+test "Parenthetical authority after a numeric title cannot imply US Code" {
+    for qualifier in ["(California)", "(CFR)", "(Code of Federal Regulations)"] {
+        let text = "Title 40\n§ 10. Local.\nSee section 10 of title 40 $qualifier."
+        assert scan(sample("uslaw", text, .Utf16)).entries.len() == 1
+        expect_source("Title 40\nSee § 10 of title 40 $qualifier.", "See § 1", "", "")
+    }
+}
+
+test "A citation inside a balanced note cannot redirect the surrounding list" {
+    for start in ["98 USC § 101 (see 99 USC § 201) and § 1", "98 USC § 101 (as in 97 USC § 201(a)) or § 1"] {
+        expect_source("$US_DRAFT${start}02", start, "US:98#102", "US:98")
+    }
+}
+
+test "A lead-in cannot erase an unsupported authority" {
+    for source in ["40 C.F.R. part 46, as stated in ", "Pub. L. 110-5, under ", "See UCC § 101 etc. and "] {
+        expect_source("$US_DRAFT${source}§ 102", "${source}§ 1", "", "")
+    }
+}
+
+test "A list can wrap on either side of a connector and change title explicitly" {
+    for br in ["\n", "\r", "\r\n"] {
+        let us = "${US_DRAFT}98 U.S.C. § 101"
+        expect_source("$us${br}and § 102", "and § 1", "US:98#102", "US:98")
+        expect_source("$us, $br§ 102 of title 17", "§ 1", "US:17#102", "US:17")
+        expect_source("$us, $br$br§ 102", "§ 1", "US:99#102", "US:99")
+    }
+}
+
+test "Edits before wrapped lists retarget all providers and never manufacture a heading" {
+    let c = heme.TestClient.new(server())?
+    let a = "untitled:draft"
+    let b = "untitled:other"
+    let start = US_DRAFT
+    let remote = "Title 98\n§ 101. Light\n§ 102. Remote"
+    let lead = "See 98 U.S.C."
+    let forbidden = "See 40 C.F.R."
+    let local = "See 99 U.S.C."
+    let tail = "\n§ 101,\n§ 102. Stat text"
+    let query_at = pos(4, 4)
+    let detail = "Remote"
+    let own = "Local"
+    c.open(b, "uslaw", remote)?
+    c.open(a, "uslaw", "$start$lead$tail")?
+    assert c.diagnostics(a).get()?.diagnostics.is_empty()
+    assert c.symbols(a)?.get()?.len() == 1
+    assert c.definition(a, query_at)?.get()?[0].uri == b
+    assert c.hover(a, query_at)?.get()?.contents.value.contains(detail)
+    let options = c.completion(a, query_at)?.get()?
+    assert options.items[options.items.len() - 1].detail == .Some(detail)
+    assert c.references(b, pos(2, 1), false)?.get()?.len() == 1
+    assert c.references(a, pos(1, 1), false)?.get()?.is_empty()
+
+    c.replace(a, "$start$forbidden$tail")?
+    assert c.diagnostics(a).get()?.diagnostics.is_empty()
+    assert c.symbols(a)?.get()?.len() == 1
+    assert c.definition(a, query_at)?.is_none()
+    assert c.hover(a, query_at)?.is_none()
+    assert c.completion(a, query_at)?.is_none()
+    assert c.references(a, query_at, true)?.is_none()
+    assert c.references(b, pos(2, 1), false)?.get()?.is_empty()
+    assert c.references(a, pos(1, 1), false)?.get()?.is_empty()
+
+    c.replace(a, "$start$local$tail")?
+    assert c.diagnostics(a).get()?.diagnostics.is_empty()
+    assert c.symbols(a)?.get()?.len() == 1
+    assert c.definition(a, query_at)?.get()?[0].uri == a
+    assert c.completion(a, query_at)?.get()?.items[0].detail == .Some(own)
+    assert c.references(a, pos(1, 1), false)?.get()?.len() == 1
+    c.replace(a, "$start$lead$tail")?
+    c.close(b)?
+    assert c.definition(a, query_at)?.is_none()
+    assert c.completion(a, query_at)?.get()?.items.is_empty()
+    let guidance = "Title 98"
+    assert c.hover(a, query_at)?.get()?.contents.value.contains(guidance)
+    c.shutdown()?
+}
+
+test "Rejecting the first written section of a foreign title also protects later signs" {
+    for authority in ["(California)", "(CFR)"] {
+        let left = "See section 10 of title 40 $authority and "
+        expect_source("$US_DRAFT${left}§ 102", "${left}§ 1", "", "")
+        expect_source("$US_DRAFT$left\n§ 102", "§ 1", "", "")
+    }
+}
+
+test "A source before and after the same sign must agree for indexing and completion" {
+    for suffix in ["of title 40 (California)", "of title 40 (CFR)", "of title 17", "of the Other Act"] {
+        let text = "${US_DRAFT}See 98 U.S.C. § 102 $suffix."
+        expect_source(text, "See 98 U.S.C. § 1", "", "")
+        expect_source("${US_DRAFT}See 98 U.S.C.\n§ 102 $suffix.", "§ 1", "", "")
+    }
+}

@@ -1,0 +1,155 @@
+namespace uslawls
+
+priv fn replace_draft(file: str, version: u64, text: str) -> str {
+    let edit = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///FILE","version":VERSION},"contentChanges":[{"text":TEXT}]}}"#
+    edit.replace("FILE", file).replace("VERSION", "$version").replace("TEXT", std.json.encode(text))
+}
+
+test "Body edits reuse shared heading information and publish only the changed document" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "uslaw", "Title 99\n§1. Map\n§2. Night"))?
+    let _ = s.handle(opened("b", "uslaw", "Title 99\n§ 1. Same"))?
+    let _ = s.handle(opened("c", "uslaw", "Title 99\n§3. Other"))?
+    let partial = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a","version":2},"contentChanges":[{"range":{"start":{"line":1,"character":4},"end":{"line":1,"character":6}},"text":"Night ma"}]}}"#
+    let update = s.handle(partial)?
+    assert update.len() == 1
+    let problems = warnings_in(update, "a")?
+    assert problems.len() == 1
+    assert problems[0].code == .Some("ambiguous-heading")
+    assert std.json.Cursor.new(update[0]).field("params")?.field("version")?.as_u64()? == 2
+
+    let rewritten = s.handle(replace_draft("a", 3, "Title 99\n§2. Night\n\n§ 1. Star\n§2. Repeated"))?
+    assert rewritten.len() == 1
+    let next = warnings_in(rewritten, "a")?
+    assert next.len() == 2
+    assert next[0].code == .Some("duplicate-heading")
+    assert next[1].code == .Some("ambiguous-heading")
+    assert next[1].range.start.line == 3
+    let fixed = s.handle(replace_draft("a", 4, "Title 99\n§ 2. Night"))?
+    assert warnings_in(fixed, "b")?.is_empty()
+    assert warnings_in(fixed, "a")?.is_empty()
+    assert s.handle(replace_draft("a", 5, "Title 99\n§2. Draft"))?.len() == 1
+}
+
+test "Opening an excerpt with only references leaves peer diagnostics unchanged" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "uslaw", "Title 99\n§ 1. Sky"))?
+    let notes = s.handle(opened("b", "uslaw", "Title 99\nSee § 1."))?
+    assert notes.len() == 1
+    assert warnings_in(notes, "b")?.is_empty()
+    assert locations_in(s.handle(query("references", 1, 0))?)?.len() == 2
+    assert s.handle(CLOSE)?.len() == 1
+}
+
+test "Duplicate section diagnostics link to the first matching heading in the file" {
+    let s = server()
+    let _ = s.handle(INIT.replace("{}", r#"{"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}"#))?
+    let _ = s.handle(READY)?
+    let opened_draft = s.handle(opened("a", "uslaw", "Title 99\n§ 2. Main\n§ 1. First\n§1. Duplicate"))?
+    let findings = warnings_in(opened_draft, "a")?
+    assert findings.len() == 1 && findings[0].range.start.line == 3
+    assert findings[0].related_information.len() == 1
+    let prior = findings[0].related_information[0].location
+    assert prior.uri == "file:///a"
+    assert prior.range.start.line == 2 && prior.range.end.character == 3
+}
+
+test "One notice per draft counts distinct shared sections without needing related information" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "uslaw", "Title 99\n§ 8. Local\n§ 2. First\n§ 1. Second"))?
+    let opened_peer = s.handle(opened("b", "uslaw", "Title 99\n§1. One\n§2. Two\n§ 3. Three"))?
+    for name in ["a", "b"] {
+        let findings = warnings_in(opened_peer, name)?
+        assert findings.len() == 1
+        assert findings[0].code == .Some("ambiguous-heading")
+        assert findings[0].severity == .Information
+        assert findings[0].message.contains("2 section numbers")
+        assert findings[0].related_information.is_empty()
+        assert findings[0].range.start.line == (if name == "a" { 2 } else { 1 })
+    }
+    let one = s.handle(replace_draft("a", 2, "Title 99\n§ 1. One\n§ 8. Local"))?
+    assert warnings_in(one, "b")?[0].message.contains("1 section number ")
+}
+
+test "One notice links to a live peer through moves, edits, close and invalidation" {
+    let s = server()
+    let _ = s.handle(INIT.replace("{}", r#"{"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}"#))?
+    let _ = s.handle(READY)?
+    let header = "Title 99\n"
+    let _ = s.handle(opened("a", "uslaw", "${header}§ 1. Star\n§ 2. Sky\n§1. Repeated\nSee § 1."))?
+    let _ = s.handle(opened("d", "uslaw", "${header}§ 4. Other section"))?
+    let draft = "§ 1. Starry sky\n§ 2. Moon"
+    let notices = s.handle(opened("b", "uslaw", "$header$draft"))?
+    let a = warnings_in(notices, "a")?
+    assert a.len() == 2 && a[0].code == .Some("duplicate-heading")
+    assert a[0].related_information[0].location.uri == "file:///a"
+    assert a[1].code == .Some("ambiguous-heading") && a[1].severity == .Information
+    assert a[1].message.contains("2 section numbers") && a[1].message.contains("Go to Definition")
+    assert a[1].range.start.line == 1
+    assert a[1].related_information.len() == 1
+    let first = a[1].related_information[0]
+    assert first.message.contains("another open draft")
+    assert first.location.uri == "file:///b" && first.location.range.start.line == 1
+    let b = warnings_in(notices, "b")?
+    assert b.len() == 1 && b[0].related_information[0].location.uri == "file:///a"
+    assert b[0].related_information[0].location.range.start.line == 1
+
+    // An ordinary body edit leaves the link intact. Moving the heading
+    // or widening its spelling republishes just the two linked drafts.
+    assert s.handle(replace_draft("b", 2, "$header$draft".replace("Starry sky", "Night sky")))?.len() == 1
+    let prefaced = "${header}A note.\r\n$draft"
+    let moved = s.handle(replace_draft("b", 3, prefaced))?
+    assert moved.len() == 2
+    assert warnings_in(moved, "a")?[1].related_information[0].location.range.start.line == 2
+    let wider = s.handle(replace_draft("b", 4, prefaced.replace("§ 1", "§  1")))?
+    assert wider.len() == 2
+    assert warnings_in(wider, "a")?[1].related_information[0].location.range.end.character == 4
+    let reordered = s.handle(replace_draft("b", 5, "${header}§ 2. Moon\n§ 1. Star"))?
+    assert warnings_in(reordered, "a")?[1].related_information[0].location.range.start.line == 2
+    assert warnings_in(reordered, "b")?[0].related_information[0].location.range.start.line == 2
+    let _ = s.handle(opened("c", "uslaw", "${header}§ 1. Sky"))?
+    let survivor = warnings_in(s.handle(CLOSE)?, "a")?
+    assert survivor[1].message.contains("1 section number")
+    assert survivor[1].related_information[0].location.uri == "file:///c"
+    let invalid = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///c","version":2},"contentChanges":[{"range":{"start":{"line":9,"character":0},"end":{"line":9,"character":1}},"text":"?"}]}}"#
+    let alone = warnings_in(s.handle(invalid)?, "a")?
+    assert alone.len() == 1 && alone[0].code == .Some("duplicate-heading")
+}
+
+test "Moved headings refresh only linked peers at their current versions in each editor encoding" {
+    for enc in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let c = heme.TestClient.with_options(server(), move heme.TestOptions { encoding: enc })?
+        let a = "untitled:Draft-A"
+        let b = "untitled:Draft-B"
+        let d = "untitled:Draft-D"
+        let header = "Title 99\n"
+        let initial = "${header}§ 1. Star\n§ 2. Moon"
+        c.open(a, "uslaw", initial)?
+        c.open(b, "uslaw", "${header}§ 2. Moon")?
+        c.open(d, "uslaw", "${header}§ 1. Star")?
+        assert c.diagnostics(a).get()?.diagnostics[0].message.contains("2 section numbers")
+        c.replace(b, "${header}§ 2. Moon log")?
+        assert c.messages().len() == 1
+
+        // Both B and D link to A. Only B links to its second heading.
+        c.replace(a, initial.replace("§ 2", "Notes.\r\n §  2"))?
+        assert c.messages().len() == 2 && c.diagnostics(d).is_none()
+        let publication = c.diagnostics(b).get()?
+        assert publication.version == .Some(2)
+        let peer = publication.diagnostics[0].related_information[0].location
+        assert peer.uri == a
+        assert peer.range.start == pos(3, enc.units(" "))
+        assert peer.range.end == pos(3, enc.units(" §  2"))
+        c.replace(a, initial.replace("99", "98"))?
+        assert c.diagnostics(a).get()?.diagnostics.is_empty()
+        assert c.diagnostics(b).get()?.diagnostics.is_empty()
+        assert c.diagnostics(d).get()?.diagnostics.is_empty()
+        c.shutdown()?
+    }
+}

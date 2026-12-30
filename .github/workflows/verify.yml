@@ -1,0 +1,45 @@
+name: Verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  uslawls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+        with:
+          cache: 'false'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: shellcheck scripts/*.sh
+      - run: scripts/package.sh
+      - run: blood check --frozen
+      - run: blood test --frozen --engine native
+      - run: blood test --frozen --engine vm
+      - run: blood test --frozen --release
+      - run: blood test --frozen --asan
+      - run: blood test --frozen --ubsan
+      - run: blood test --frozen -k 'Partial citations' -k 'Completion ranges' -k 'Incremental indices' -k 'Four drafts' --fuzz 256
+      - run: blood lint --frozen
+      - run: scripts/ci-editor.sh
+      - name: Enable the Chrome sandbox on the disposable editor
+        run: |
+          sudo chown root:root "$RUNNER_TEMP/vscode/chrome-sandbox"
+          sudo chmod 4755 "$RUNNER_TEMP/vscode/chrome-sandbox"
+      - name: Exercise the packaged extension with an isolated VS Code profile
+        run: env -u DISPLAY scripts/test-vscode.sh --packaged
+      - name: Exercise the source extension and the US activation event
+        run: env -u DISPLAY scripts/test-vscode.sh

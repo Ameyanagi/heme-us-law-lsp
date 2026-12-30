@@ -1,0 +1,50 @@
+namespace uslawls
+
+priv fn pos(line: u64, character: u64) -> heme.Position {
+    heme.Position { line, character }
+}
+
+test "US hover guides a reader to a missing title and never suggests an unrelated authority" {
+    let c = heme.TestClient.with_options(server(), move heme.TestOptions { locale: .Some("ja-JP") })?
+    let uri = "untitled:Excerpt"
+    c.open(uri, "uslaw", "§ 101. Local\nSee § 101.\nSee 98 USC § 101.\nSee § 103.\nUCC § 101.")?
+    assert c.diagnostics(uri).get()?.diagnostics.is_empty()
+    assert c.hover(uri, pos(1, 4))?.get()?.contents.value.contains("This draft")
+    let target = pos(2, 8)
+    let absent = c.hover(uri, target)?.get()?
+    assert absent.contents.value.contains("Title 98") && absent.contents.value.contains("Open")
+    assert c.hover(uri, pos(3, 4))?.get()?.contents.value.contains("this draft")
+    assert c.hover(uri, pos(4, 4))?.is_none()
+    c.open("file:///b", "uslaw", "Title 98\n§ 100. Other")?
+    let missing = c.hover(uri, target)?.get()?
+    assert missing.contents.value.contains("Title 98") && missing.contents.value.contains("heading format")
+    c.replace("file:///b", "Title 98\n§ 101. Remote")?
+    let answer = c.hover(uri, target)?.get()?
+    assert answer.contents.value.contains("Another open draft") && answer.contents.value.contains("Remote")
+    c.open("file:///c", "uslaw", "Title 98\n§101. Second draft")?
+    let multiple = c.hover(uri, target)?.get()?
+    assert multiple.contents.value.contains("2 matching headings") && multiple.contents.value.contains("Go to Definition")
+    let list = c.completion(uri, pos(2, 12))?.get()?
+    assert list.items.len() == 1
+    assert list.items[0].detail is .Some(detail) && detail.contains("Multiple")
+    c.close("file:///b")?
+    assert c.hover(uri, target)?.get()?.contents.value.contains("Second draft")
+    c.close("file:///c")?
+    assert c.hover(uri, target)?.get()?.contents.value == absent.contents.value
+    c.shutdown()?
+}
+
+test "Untitled drafts include the source, stable machine codes and local links" {
+    let c = heme.TestClient.new(server())?
+    let uri = "untitled:Untitled-1"
+    c.open(uri, "uslaw", "§ 1. Sky\n§1. Again")?
+    let published = c.diagnostics(uri).get()?
+    assert published.diagnostics.len() == 1
+    let issue = published.diagnostics[0]
+    assert issue.code == .Some("duplicate-heading")
+    assert issue.source == .Some("heme-us-law")
+    assert issue.message.contains("line 1") && issue.message.contains("Duplicate")
+    assert issue.related_information[0].message.contains("section number")
+    assert issue.related_information[0].location.uri == uri
+    c.shutdown()?
+}

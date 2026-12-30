@@ -1,0 +1,35 @@
+namespace uslawls
+
+// Keep trailing blank lines out of each section's outline selection.
+priv fn symbol_range(doc: heme.Document, start: u64, after: u64) -> heme.Range {
+    let last = after
+    let first = heme.Position { line: start, character: 0 }
+    let end = first
+    while last > start {
+        last -= 1
+        let .Some(line) = doc.line(last) else { break }
+        if line_lead(line, last) < line.len() {
+            end = heme.Position { line: last, character: doc.encoding().units(line) }
+            break
+        }
+    }
+    heme.Range { start: first, end }
+}
+
+priv fn symbols(mut library: Library, ctx: heme.Context) -> heme.Answer<Vec<heme.DocumentSymbol>> {
+    let doc = ctx.document
+    let .Some(outline) = library.files.get_view(doc.uri()) else { return .Empty }
+    let results: Vec<heme.DocumentSymbol> = []
+    for i in 0..outline.headings.len() {
+        let e = outline.entries[outline.headings[i]]
+        let .Some(heading) = e.heading else { continue }
+        let after = if i + 1 < outline.headings.len() {
+            outline.entries[outline.headings[i + 1]].range.start.line
+        } else { doc.line_count() }
+        results.push(heme.DocumentSymbol {
+            name: heading.label.clone(), detail: .Some(heading.detail.clone()), kind: .Module
+            range: symbol_range(doc, e.range.start.line, after), selection_range: e.range
+        })
+    }
+    .Value(move results)
+}

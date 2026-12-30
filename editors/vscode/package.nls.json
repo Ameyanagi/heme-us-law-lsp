@@ -1,0 +1,10 @@
+{
+  "description": "Navigate US Code sections and their references in open plain-text drafts.",
+  "localOnly": "Heme US Law uses a local executable for local files and unsaved drafts.",
+  "command.openExample": "Open Example",
+  "status.starting": "Heme US Law starting",
+  "status.active": "Heme US Law active",
+  "status.stopped": "Heme US Law stopped",
+  "status.local": "Only open US Code drafts are analyzed on this computer.",
+  "status.unavailable": "Local analysis is unavailable. Check Heme US Law in Output."
+}

@@ -1,0 +1,251 @@
+namespace uslawls
+
+// Accept an explicit mode on neutral filenames and untitled drafts.
+// A reserved extension remains out of scope even if a client forces
+// uslaw. Compare the URI path without a query or fragment.
+priv fn reserved_name(path: [u8]) -> bool {
+    let suffix = ".jplaw"
+    path.len() >= suffix.len() &&
+        std.bytes.eq_ignore_ascii_case(path, path.len() - suffix.len(), path.len(), suffix)
+}
+
+priv fn reserved_uri(uri: str) -> bool {
+    let end = std.bytes.find_any2(uri, '?', '#') ?? uri.len()
+    let path = uri[..end]
+    if reserved_name(path) { return true }
+    if !path.contains("%") { return false }
+    let .Ok(decoded) = try std.enc.percent_decode_bytes(path) else { return false }
+    reserved_name(decoded)
+}
+
+// The parser returns byte offsets into a single UTF-8 line. An empty scope
+// inherits the document's identity, which may itself be file-local.
+priv struct Citation {
+    end: u64
+    id: str
+    scope: str = ""
+    heading: bool = false
+    inherit_title: bool = false
+}
+
+priv fn blank(c: u32) -> bool {
+    c == ' ' || c == '\t' || c == 0x3000 || c == 0xa0 || c == 0x202f
+}
+
+priv fn spaces(text: str, start: u64) -> u64 {
+    let i = start
+    while i < text.len() {
+        let ch = std.text.decode_char(text, i)
+        if !blank(ch.c) { break }
+        i += ch.len
+    }
+    i
+}
+
+// Some clients preserve a byte-order mark in the snapshot. Ignore it
+// only at the document start, keeping all positions in original units.
+priv fn line_lead(line: str, number: u64) -> u64 {
+    let bom = number == 0 && line.starts_with("\u{feff}")
+    spaces(line, if bom { "\u{feff}".len() } else { 0 })
+}
+
+priv fn trim_end(text: str) -> view str from { text } {
+    let i = text.len()
+    while i > 0 {
+        let before = text.floor_char_boundary(i - 1)
+        if !blank(std.text.decode_char(text, before).c) { break }
+        i = before
+    }
+    text[..i]
+}
+
+@derive(Eq)
+priv struct Heading {
+    label: str
+    detail: str
+}
+
+@derive(Eq)
+priv struct Entry {
+    key: str
+    range: heme.Range
+    heading: Option<Heading> = .None
+}
+
+// Positions in headings survive moved lines and changed citation counts.
+// Recalculate their ranges when publishing each document version.
+@derive(Copy, Eq)
+priv struct Repeat {
+    first: u64
+    repeated: u64
+}
+
+priv struct Outline {
+    uri: str
+    first: Option<u64> = .None
+    scope: str = ""
+    entries: Vec<Entry> = []
+    headings: Vec<u64> = []
+    repeats: Vec<Repeat> = []
+    // First heading ordinal for each number in a named title. Ordinals
+    // survive incremental line moves and changes to the citation count.
+    shared_keys: Map<str, u64> = Map.new<str, u64>()
+}
+
+// Keep the last resolved item on this line or on the line immediately
+// above. The gap includes any rejected citations in between.
+@derive(Copy)
+priv struct Trail {
+    gap: view str
+    prior: Option<view Entry> = .None
+    above: Option<view Entry> = .None
+}
+
+priv fn preceding(outline: Outline, point: heme.Position) -> Option<view Entry> from { outline } {
+    let i = std.slice.partition_point(outline.entries, |entry| { entry.range.end.at_or_before(point) })
+    if i == 0 { return .None }
+    outline.entries.get_view(i - 1)
+}
+
+priv fn trail_at(doc: heme.Document, outline: Outline, line: u64, prefix: view str, after: u64,
+    last: Option<view Entry>) -> Trail from { prefix, last, outline } {
+    if surrounding_note(prefix, after) is .Some(open) {
+        let start = heme.Position { line, character: doc.encoding().units(prefix[..open]) }
+        let previous = preceding(outline, start)
+        if previous is .Some(entry) && entry.range.end.line == line && doc.line_prefix(entry.range.end) is .Some(left) {
+            return Trail { gap: prefix[left.len()..], prior: previous }
+        }
+        return Trail { gap: prefix }
+    }
+    let gap: view str = prefix[after..]
+    if last is .Some(entry) {
+        if entry.range.end.line == line { return Trail { gap, prior: last } }
+        if entry.range.end.line + 1 == line { return Trail { gap, above: last } }
+    }
+    Trail { gap }
+}
+
+priv fn entry_scope(e: Entry) -> view str from { e } {
+    let .Ok(split) = try e.key.rfind("#") else { return "" }
+    e.key[..split]
+}
+
+priv fn excerpt(text: str) -> view str from { text } {
+    text[..text.floor_char_boundary(std.num.min(text.len(), 240))]
+}
+
+// Only visit likely starts, and count each span of UTF-8 at most once
+// when converting positions. No rescan of the whole prefix per citation.
+priv fn scan_line(mut outline: Outline, doc: heme.Document, number: u64, line: str, lead: u64,
+    seed: Option<view Entry>) {
+    let enc = doc.encoding()
+    let at = lead
+    let prev = 0u64
+    let column = 0u64
+    while at < line.len() {
+        let b = line.byte(at)
+        if !std.text.is_ascii_digit(b) && b != 'S' && b != 's' && b != 0xc2 {
+            at += 1
+            continue
+        }
+        let .Some(hit) = section(line, at, lead, outline.scope) else { at += 1; continue }
+        // The numeric form already matched its source as a unit.
+        // Both "section" and § must check their preceding authority.
+        if !std.text.is_ascii_digit(b) {
+            let last = if outline.entries.is_empty() { seed } else { outline.entries.get_view(outline.entries.len() - 1) }
+            let trail = trail_at(doc, outline, number, line[..at], prev, last)
+            let .Some(source) = sign_source(doc, number, line[..at], trail, outline.scope) else {
+                at = hit.end
+                continue
+            }
+            if source.wrapped { hit.heading = false }
+            if hit.inherit_title {
+                hit.scope = move source.scope
+            } else if !accepts_suffix(source, hit.scope) {
+                at = hit.end
+                continue
+            }
+        }
+        column += enc.units(line[prev..at])
+        let start = heme.Position { line: number, character: column }
+        column += enc.units(line[at..hit.end])
+        let end = heme.Position { line: number, character: column }
+        let scope = if hit.scope.is_empty() { outline.scope } else { hit.scope }
+        let key = "$scope#${hit.id}"
+        let entry = Entry { key, range: heme.Range { start, end } }
+        if hit.heading {
+            let detail = excerpt(line[spaces(line, hit.end + 1)..]).to_owned()
+            entry.heading = .Some(Heading { label: line[at..hit.end].clone(), detail })
+            if !outline.scope.is_empty() && !outline.shared_keys.contains(entry.key) {
+                outline.shared_keys.insert(entry.key.clone(), outline.headings.len())
+            }
+            outline.headings.push(outline.entries.len())
+        }
+        outline.entries.push(move entry)
+        at = hit.end
+        prev = at
+    }
+}
+
+priv fn scan(doc: heme.Document) -> Outline {
+    let outline = Outline { uri: doc.uri().to_owned() }
+    if doc.language_id() != "uslaw" { return outline }
+    for number in 0..doc.line_count() {
+        let .Some(line) = doc.line(number) else { continue }
+        let lead = line_lead(line, number)
+        if lead == line.len() { continue }
+        if outline.first.is_none() {
+            outline.first = .Some(number)
+            outline.scope = title_header(line[lead..])
+            if !outline.scope.is_empty() { continue }
+        }
+        scan_line(mut outline, doc, number, line, lead, .None)
+    }
+    outline.repeats = repeated_headings(outline)
+    outline
+}
+
+@derive(Copy)
+priv enum Selection { Token, Caret }
+
+priv fn entry_at(outline: Outline, pos: heme.Position, mode: Selection) -> Option<view Entry> from { outline } {
+    let i = std.slice.partition_point(outline.entries, |entry| { entry.range.end.at_or_before(pos) })
+    if outline.entries.get_view(i) is .Some(e) && e.range.contains(pos) { return .Some(e) }
+    if mode is .Caret && i > 0 {
+        let previous = outline.entries.get_view(i - 1)?
+        if previous.range.touches(pos) { return .Some(previous) }
+    }
+    .None
+}
+
+priv fn repeated_headings(outline: Outline) -> Vec<Repeat> {
+    let repeats: Vec<Repeat> = []
+    let first = Map.new<str, u64>()
+    for i in 0..outline.headings.len() {
+        let e = outline.entries[outline.headings[i]]
+        if first.get_view(e.key) is .Some(original) {
+            repeats.push(Repeat { first: original, repeated: i })
+        } else {
+            first.insert(e.key.clone(), i)
+        }
+    }
+    repeats
+}
+
+priv fn duplicates(outline: Outline) -> Vec<heme.Diagnostic> {
+    let problems: Vec<heme.Diagnostic> = []
+    for pair in outline.repeats {
+        let original = outline.entries[outline.headings[pair.first]].range
+        let range = outline.entries[outline.headings[pair.repeated]].range
+        let line = original.start.line + 1
+        problems.push(heme.Diagnostic {
+            range, severity: .Warning, source: .Some("heme-us-law"), code: .Some("duplicate-heading")
+            message: "Duplicate heading. The same section number appears on line $line."
+            related_information: [heme.RelatedInformation {
+                location: heme.Location { uri: outline.uri.clone(), range: original }
+                message: "First heading with this section number"
+            }]
+        })
+    }
+    problems
+}

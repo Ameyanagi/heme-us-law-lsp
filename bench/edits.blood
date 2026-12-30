@@ -1,0 +1,65 @@
+namespace uslawls
+
+// Each synthetic draft has 1,200 headings and 4,801 lines. The body
+// of section 601 is line 2403.
+priv fn benchmark_draft() -> str {
+    let text = "Title 99—Observatory\r\n"
+    for i in 1..=1200 {
+        text.push("§ $i. Observation log\r\n(a) Record the date and place of each observation on the map.\r\n")
+        text.push("(b) See § 1(a) and § $i for the description of the corresponding map.\r\n")
+        if i < 1200 { text.push("\r\n") }
+    }
+    text
+}
+
+@derive(Copy)
+priv enum Workload { Body, InsertLine, Linked }
+
+// Heme receives the same versioned ranged edits in both runs. Opening
+// and indexing the initial draft happen before the first timed step.
+priv fn measure_edits(mut b: std.perf.Bencher, workload: Workload,
+    handler: fn(mut Library, heme.Context, mut heme.Client) -> ()) -> u64 ensures { total => total > 0 } {
+    let hooks = heme.Handlers<Library> { analyze: .Some(handler) }
+    let s = heme.Server.new(move Library {}, move hooks)
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#
+    if workload is .Linked {
+        init = init.replace("{}", r#"{"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}"#)
+    }
+    let ready = r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#
+    let open = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///draft","languageId":"uslaw","version":1,"text":TEXT}}}"#
+    let change = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///draft","version":VERSION},"contentChanges":[{"range":{"start":{"line":2403,"character":0},"end":{"line":2404,"character":0}},"text":TEXT}]}}"#
+    let first = open.replace("TEXT", std.json.encode(benchmark_draft()))
+    let body = "(b) See § 3 and § 4 for the map."
+    let extra = if workload is .InsertLine { "See § 5.\r\n" } else { "" }
+    let revert = if workload is .InsertLine { change.replace("2404", "2405") } else { change.clone() }
+    let odd = revert.replace("TEXT", std.json.encode("$body\r\n"))
+    let even = change.replace("TEXT", std.json.encode("🪐 $body\r\n$extra"))
+    let .Ok(_) = try s.handle(init) else { return 0 }
+    let .Ok(_) = try s.handle(ready) else { return 0 }
+    let .Ok(_) = try s.handle(first) else { return 0 }
+    if workload is .Linked {
+        // Compare two versions of one draft. All 1,200 numbers overlap,
+        // but a body edit moves neither endpoint of the peer's link.
+        let .Ok(both) = try s.handle(first.replace("file:///draft", "file:///other")) else { return 0 }
+        if both.len() != 2 { return 0 }
+    }
+    let .Some(doc) = s.documents().get("file:///draft") else { return 0 }
+    if doc.line_count() != 4801 || scan(doc).headings.len() != 1200 { return 0 }
+    let total = 0u64
+    let version = 2u64
+    while b.step() {
+        let raw = if version % 2 == 0 { even.replace("VERSION", "$version") } else { odd.replace("VERSION", "$version") }
+        let .Ok(messages) = try s.handle(raw) else { return 0 }
+        if messages.len() != 1 { return 0 }
+        total += messages[0].len()
+        version += 1
+    }
+    total
+}
+
+pub fn bench_us_full(mut b: std.perf.Bencher) -> u64 { measure_edits(mut b, .Body, rebuild) }
+pub fn bench_us_edits(mut b: std.perf.Bencher) -> u64 { measure_edits(mut b, .Body, analyze) }
+pub fn bench_us_line_full(mut b: std.perf.Bencher) -> u64 { measure_edits(mut b, .InsertLine, rebuild) }
+pub fn bench_us_line_edits(mut b: std.perf.Bencher) -> u64 { measure_edits(mut b, .InsertLine, analyze) }
+pub fn bench_us_linked_full(mut b: std.perf.Bencher) -> u64 { measure_edits(mut b, .Linked, rebuild) }
+pub fn bench_us_linked_edits(mut b: std.perf.Bencher) -> u64 { measure_edits(mut b, .Linked, analyze) }

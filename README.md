@@ -1,0 +1,215 @@
+# Heme US Law
+
+Follow section references between open US Code drafts in VS Code. Hover
+shows a heading from your text. **F12** opens its location and **Shift+F12**
+finds uses across drafts, including unsaved ones.
+
+[Heme](https://github.com/Ameyanagi/heme-lsp) handles the language server
+protocol. The Blood server reads editor snapshots over standard I/O and
+has no filesystem or network capability. The extension works offline
+after installation. It does not retrieve official text, check whether
+a citation is valid, determine which edition applies or give legal advice.
+The [examples](examples/) are fictional.
+
+## Install on Linux x64
+
+If you previously installed Heme Law, uninstall `heme-local.heme-law`
+and reload VS Code to avoid duplicate providers. Existing `.uslaw`
+files and the `uslaw` language ID still work.
+
+Building requires x86-64 Linux with glibc, [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26),
+Clang 16 or later, Git and Node.js 24 with npm. Use desktop VS Code 1.91
+or later. Run these commands in the repository root.
+
+```sh
+scripts/package.sh
+code --install-extension "$PWD/dist/heme-us-law-linux-x64.vsix"
+code --new-window
+```
+
+The script checks the Blood dependency lock, builds the native server,
+installs locked client dependencies and packages `ameyanagi.heme-us-law`.
+The first build needs network access. The installed extension runs its
+bundled binary from a fixed directory and supports [Restricted Mode](https://code.visualstudio.com/api/extension-guides/workspace-trust).
+
+## Try the two drafts
+
+1. Press **Ctrl+Shift+P** and run **Heme US Law: Open Example**. The command
+   opens unsaved copies of [station.uslaw](examples/station.uslaw) and
+   [observatory.uslaw](examples/observatory.uslaw), then focuses the
+   observatory draft. Keep both tabs open.
+2. Hover over `§ 102a-2(a)(1)` after the planet emoji. The heading uses an
+   en dash. Press **F12** on `98 U.S.C. § 101` to jump to the comet log in
+   the station draft. Use **Shift+F12** on its heading to see the reference.
+3. Return to the observatory draft. Press **Ctrl+Shift+O** for its Outline.
+   Add a line starting with `See §`. Use **Ctrl+Space** to see suggestions
+   for a partial section number.
+4. Change `Title 98` in the station draft to `Title 99`. Both drafts now
+   define § 101 in the same title. Look for a linked notice in Problems.
+   Undo the edit to clear both notices.
+
+In a Japanese interface, run **Heme US Law: 米国法典の例を開く**.
+The command and server status follow the editor language. Section
+previews, suggestions and diagnostic explanations use English.
+
+### Use your own drafts
+
+Open a local `.uslaw` file. For a plain `.txt` file or an unsaved tab,
+press **Ctrl+K M** and choose **US Code draft**. Plain text stays inactive
+until selected. The extension only synchronizes local files and unsaved
+tabs in this mode. A `.jplaw` suffix is reserved for another product
+and stays inactive even under a manual mode override.
+
+Text wraps in US Code drafts. The language configuration treats a section
+number and its pinpoint as one word and defines matching brackets.
+The language status shows the state of local analysis. For startup
+errors, see **Output → Heme US Law**.
+
+## Recognized forms
+
+Use one title per file. An optional first nonblank line identifies the
+title. Without it, a bare section number can only resolve in the same
+draft. An explicit title still reaches another open draft.
+
+| Form | Examples |
+| --- | --- |
+| Title header | `Title 99` or `TITLE 99—Sky maps` |
+| Section heading | `§ 102a–2. Moon maps` |
+| Local reference | `See §102a-2(a)(1)`, `section 101 of this title` |
+| Another title | `98 U.S.C. § 101`, `98 USC 101`, `section 101 of title 98` |
+| Other accepted spellings | `98 U. S. C. § 101`, `98 U.S. Code § 101`, `98 U.S.C. Sec. 101` |
+
+A heading starts a line, apart from indentation. Follow its section number
+with a period, whitespace and a caption. Letter suffixes retain case.
+ASCII hyphens, nonbreaking hyphens and en dashes match in section numbers.
+Other dash-like separators such as a minus sign can prevent navigation.
+Pinpoints such as `(a)(1)` navigate to the containing section.
+
+The scanner carries a named title through a joined list. For example,
+both signs in `98 U.S.C. § 101 et seq. and § 102` refer to title 98.
+It does not expand `et seq.` or identify an edition from a note like
+`(Supp. V)`. A citation can wrap after a title or a list comma.
+A wrapped reference stays out of Outline. Leave a blank line before an
+independent heading to clear any preceding citation context.
+
+The scanner skips many unsupported sources such as regulations,
+appendices, public laws and dated editions before a sign. It also
+skips conflicting explicit titles, including a foreign title paired with
+`of this title`, and jurisdiction labels such as
+`section 10 of title 40 (California)`. Unfamiliar lead-ins and connectors
+can suppress genuine citations. Prefer a clear phrase like `See § 101`
+or include the title. Ambiguous prose, tables of contents, amendments,
+ranges, lists with omitted signs and references to other authorities
+can be missed or misread.
+
+### Navigation and diagnostics
+
+- **F12** and **Shift+F12** work within or immediately after a citation.
+  Hover inside the citation for a preview or guidance on which draft to
+  open. Missing sections are common in excerpts and produce no warnings.
+- Type `§` for up to 100 distinct suggestions from the relevant open
+  drafts. Completing inside a section number replaces the entire
+  identifier with the heading's spelling and preserves a following pinpoint.
+- A repeated number in one draft produces a warning (`duplicate-heading`)
+  linked to its first occurrence.
+- Drafts of the same title that share numbers each get one informational
+  notice (`ambiguous-heading`). It counts distinct shared sections and
+  links to one matching heading in another open draft. **F12** lists all
+  candidates. **Shift+F12** groups references by title and number.
+
+### Format references
+
+The [Office of the Law Revision Counsel's detailed guide](https://uscode.house.gov/detailed_guide.html)
+describes title and section organization, bracketed citations and references
+to other titles. Its [section display](https://uscode.house.gov/us/usc/119-154/t2/s285/)
+illustrates the US heading format. The Supreme Court's
+[Lindke opinion](https://www.supremecourt.gov/opinions/23pdf/601us1r08_a8cf.pdf#page=8)
+shows spaced initials. The House [Popular Name Tool](https://uscode.house.gov/popularnames/popularnames.html)
+shows `et seq.` and public law citations alongside Code references.
+[GovInfo's CFR title 5](https://www.govinfo.gov/content/pkg/CFR-2026-title5-vol1/xhtml/CFR-2026-title5-vol1.html)
+illustrates why a title and section number alone can be ambiguous.
+These sources inform the grammar. The extension distributes no statutory text.
+
+## Development
+
+Build just the server with Blood and Clang.
+
+```sh
+scripts/fetch.sh
+blood build --frozen --release uslawls.main -o heme-us-law-lsp
+```
+
+The standalone `./heme-us-law-lsp` speaks LSP over standard I/O. Set
+`languageId` to `uslaw` explicitly. Other language IDs never enter
+the document overlay. Run `scripts/package.sh` to also prepare the
+development client. Reload VS Code after rebuilding.
+
+```sh
+code --extensionDevelopmentPath="$PWD/editors/vscode" examples/*.uslaw
+```
+
+### Verify changes
+
+```sh
+scripts/package.sh
+blood check --frozen
+blood lint --frozen
+blood test --frozen --engine vm
+blood test --frozen --engine native
+blood test --frozen --release
+blood test --frozen --asan
+blood test --frozen --ubsan
+blood test --frozen -k 'Partial citations' -k 'Completion ranges' -k 'Incremental indices' -k 'Four drafts' --fuzz 256
+shellcheck scripts/*.sh
+actionlint
+env -u DISPLAY scripts/test-vscode.sh
+env -u DISPLAY scripts/test-vscode.sh --packaged
+```
+
+The desktop tests use disposable copies and independent profiles for
+command and file activation in Restricted Mode. The packaged test installs
+the VSIX in an isolated extension directory via the VS Code CLI and
+compares its binary with the local build. Only a manifest for the test
+driver uses the development path. The tests need GNU `timeout`, `xvfb-run`
+and `xauth` on headless Linux. Set `VSCODE_BIN` to the Code executable
+or its `bin/code` launcher if needed.
+
+### Index and test model
+
+[Heme](package.blood) applies edits and negotiates UTF-8, UTF-16 or UTF-32
+positions. [Incremental analysis](src/incremental.blood) compares
+`Context.previous` using `Document.changes_since`. It rescans the changed
+lines and one successor, then follows wrapped references until the next
+line would see the same preceding citation. Editing the first nonblank
+line or changing the sequence of heading keys triggers a full scan.
+[Randomized tests](src/incremental_tests.blood) compare each result with
+a fresh scan. Additional tests compare diagnostic messages byte for byte
+against a server that always rebuilds.
+
+[Conflict tracking](src/diagnostics.blood) refreshes peers when a draft
+changes the set of section numbers, switches title, closes or loses sync.
+When only heading positions move, it updates the peers whose links moved.
+An [independent four-draft model](src/linked_model_tests.blood) checks
+the counts, versions and link destinations after every open, edit and
+close. A default run uses eight seeds of twelve events each. Exercise
+196,608 events with the native engine.
+
+```sh
+blood test --frozen --engine native -k 'Four drafts' --seeds 16384
+```
+
+Run `blood bench --frozen --samples 21 --warmup-ms 250 --min-ms 60` for
+[paired measurements](bench/edits.blood) on 1,200 headings and 4,801
+lines. Compare `_edits` with `_full` for a body edit, a line insertion
+and an edit in a pair sharing all 1,200 headings. Measurements include
+document updates and diagnostic publication. They exclude opening,
+transport and editor rendering. Snapshot comparison and shifting later
+entries can still take time proportional to the document size.
+
+## Origin and license
+
+This independent US product derives from [Heme Law at 9472fe4](https://github.com/Ameyanagi/heme-law-lsp/commit/9472fe4f9e743ef8ae0452dd7c83e5409f839047).
+You may use the original code under either the [MIT License](LICENSE-MIT)
+or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.
+The SPDX expression is `MIT OR Apache-2.0`. See the
+[third-party notices](THIRD-PARTY-NOTICES.md) for dependencies.

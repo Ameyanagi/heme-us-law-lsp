@@ -1,0 +1,131 @@
+namespace uslawls
+
+priv fn suggestions(pos: u64) -> str {
+    query("completion", 1, pos).replace(r#""includeDeclaration":true"#, r#""triggerKind":1"#)
+}
+
+test "Outline selects each section and excludes trailing blank lines" {
+    let s = server()
+    let caps = r#"{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}"#
+    let init = s.handle(INIT.replace("{}", caps))?
+    let providers = std.json.Cursor.new(init[0]).field("result")?.field("capabilities")?
+    assert providers.field("documentSymbolProvider")?.as_bool()?
+    let triggers = providers.field("completionProvider")?.field("triggerCharacters")?.decode<Vec<str>>()?
+    assert triggers.len() == 1 && triggers[0] == "§"
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "uslaw", "Title 99\n  § 5. Moon\n(a) Orbit.\n\n§ 6–2. Sky\n"))?
+    let result = s.handle(query("documentSymbol", 0, 0))?
+    let symbols = std.json.Cursor.new(result[0]).field("result")?.decode<Vec<heme.DocumentSymbol>>()?
+    assert symbols.len() == 2
+    assert symbols[0].name == "§ 5"
+    assert symbols[0].detail == .Some("Moon")
+    assert symbols[0].range.start == pos(1, 0)
+    assert symbols[0].selection_range.start == pos(1, 2)
+    assert symbols[0].range.end == pos(2, 10)
+    assert symbols[1].range.start == pos(4, 0)
+    assert symbols[1].selection_range.end == pos(4, 5)
+    assert symbols[1].range.end == pos(4, 10)
+}
+
+test "US completion understands title-qualified sections and skips unrelated text" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "uslaw", "Title 99\nSee 98 U.S.C. § 1\n§1. Sky"))?
+    let _ = s.handle(opened("b", "uslaw", "Title 98\n§12. Orbit\n§2. Meteor"))?
+    let result = s.handle(suggestions(17))?
+    let list = std.json.Cursor.new(result[0]).field("result")?.decode<heme.CompletionList>()?
+    assert list.items.len() == 1
+    let .Some(edit) = list.items[0].text_edit else { assert false; return }
+    assert edit.new_text == "§12"
+    assert edit.range.start.character == 14
+    assert edit.range.end.character == 17
+    assert s.handle(suggestions(3))?[0].to_str()?.contains(r#""result":null"#)
+}
+
+test "A client opening unrelated text cannot enable citation suggestions there" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "plaintext", "Notes\n99 USC §"))?
+    let _ = s.handle(opened("b", "uslaw", "Title 99\n§1. Orbit"))?
+    assert s.handle(suggestions(8))?[0].to_str()?.contains(r#""result":null"#)
+}
+
+priv fn completions_in(replies: Vec<std.bytes.Bytes>) -> heme.CompletionList fails { std.json.Bad } {
+    std.json.Cursor.new(replies[0]).field("result")?.decode<heme.CompletionList>()?
+}
+
+priv fn line_completion(line: u64, character: u64) -> str {
+    query("completion", line, character).replace(r#""includeDeclaration":true"#, r#""triggerKind":1"#)
+}
+
+test "US completion in the middle of a section number consumes the whole number but keeps the pinpoint" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "uslaw", "§ 125a-2. Sky\n🪐 See § 101(a)(2)."))?
+    let answer = completions_in(s.handle(suggestions(10))?)?
+    assert answer.items.len() == 1
+    let .Some(edit) = answer.items[0].text_edit else { assert false; return }
+    let .Some(doc) = s.documents().get("file:///a") else { assert false; return }
+    let .Some(next) = doc.replace(edit.range, edit.new_text, 2) else { assert false; return }
+    assert next.text() == "§ 125a-2. Sky\n🪐 See § 125a-2(a)(2)."
+}
+
+test "Completion cannot reinterpret decimals or fractions as section numbers" {
+    for phrase in ["See § 101.1", "See § 101/2"] {
+        let doc = sample("uslaw", phrase, .Utf16)
+        assert prefix_at(doc, pos(0, 8), "See § 10", scan(doc)).is_none()
+    }
+}
+
+test "Completion ranges contain the cursor and preserve both neighboring fragments" (seed: u64, mut t: std.Tape) {
+    let leads = ["", "🪐 ", "See ", "98 U. S. C. ", "Check ", "98 U.S. Code "]
+    let after = ["", ".", ",", "🪐", "(a)(2)", "(B)", " applies.", " (Supp. V)", " of title 98."]
+    let enc: heme.Encoding = match seed % 3 { 0 => .Utf16, 1 => .Utf8, _ => .Utf32 }
+    let suffix = after[t.pick(after.len())]
+    let markers = ["§ 101", "§105a–2", "§ 15-2-3", "§ 88‑b", "§ 102", "§100a"]
+    let marker = markers[t.pick(markers.len())]
+    let prefix = leads[t.pick(leads.len())]
+    let doc = sample("uslaw", "$prefix$marker$suffix", enc)
+    let outline = scan(doc)
+    let min = "§".len()
+    let byte = marker.floor_char_boundary(min + t.pick(marker.len() + 1 - min))
+    let .Some(position) = doc.position_at(prefix.len() + byte) else { assert false; return }
+    let .Some(before) = doc.line_prefix(position) else { assert false; return }
+    let .Some(part) = prefix_at(doc, position, before, outline) else { assert false; return }
+    assert part.range.start.at_or_before(position)
+    assert position.at_or_before(part.range.end)
+    let replacement = "§ 2"
+    let .Some(next) = doc.replace(part.range, replacement, 2) else { assert false; return }
+    assert next.text() == "$prefix$replacement$suffix"
+}
+
+test "A blank section slot gets its title from the suffix or stays unsupported" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let content = "Title 99\nSee §  of title 98.\nSee §  of the Other Act.\nSee §  of title 98, Code of Federal Regulations.\n§ 101. Local"
+    let _ = s.handle(opened("a", "uslaw", content))?
+    let _ = s.handle(opened("b", "uslaw", "Title 98\n§ 102. Remote"))?
+    let result = completions_in(s.handle(suggestions(6))?)?
+    assert result.items.len() == 1 && result.items[0].label == "§ 102"
+    for row in [2u64, 3] {
+        assert s.handle(line_completion(row, 6))?[0].to_str()?.contains(r#""result":null"#)
+    }
+}
+
+test "US completion requeries for alias spellings and accepts a trailing hyphen before punctuation" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "uslaw", "§ 102a–2. Maps\nSee § 102a-. See another map."))?
+    assert completions_in(s.handle(suggestions(5))?)?.is_incomplete
+    let result = completions_in(s.handle(suggestions(11))?)?
+    assert result.items.len() == 1
+    let .Some(edit) = result.items[0].text_edit else { assert false; return }
+    let .Some(doc) = s.documents().get("file:///a") else { assert false; return }
+    let .Some(next) = doc.replace(edit.range, edit.new_text, 2) else { assert false; return }
+    assert next.text() == "§ 102a–2. Maps\nSee § 102a–2. See another map."
+}

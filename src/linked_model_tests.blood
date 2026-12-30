@@ -1,0 +1,116 @@
+namespace uslawls
+
+// A tiny independent editor model. Version zero means the tab is closed.
+// Each open tab has two distinct one-digit sections. References to
+// other numbers must never create a cross-draft diagnostic.
+@derive(Copy, Eq)
+priv enum ModelTitle { Field, Observatory, Unnamed }
+
+@derive(Copy)
+priv struct ModelDraft {
+    version: i32 = 0
+    title: ModelTitle = .Unnamed
+    first: u64 = 1
+    second: u64 = 2
+    preface: bool = false
+    padded: bool = false
+}
+
+priv fn model_uri(i: u64) -> str { "untitled:Draft-$i" }
+
+priv fn model_section(draft: ModelDraft, id: u64) -> str {
+    let indent = if draft.preface { " " } else { "" }
+    let space = if draft.padded { " " } else { "" }
+    "${indent}§$space$id. Map"
+}
+
+priv fn model_text(draft: ModelDraft) -> str {
+    let header = match draft.title {
+        .Field => "Title 98", .Observatory => "Title 99", .Unnamed => "",
+    }
+    let preface = if draft.preface { "Scope.\r\n" } else { "" }
+    let first = model_section(draft, draft.first)
+    let second = model_section(draft, draft.second)
+    "$header\r\n$preface$first\n$second\rSee § 1 and 98 USC § 2."
+}
+
+// Compute positions from the fixture layout without scanning the text.
+// A narrow no-break space in the indent tests negotiated encodings.
+priv fn model_range(draft: ModelDraft, id: u64, enc: heme.Encoding) -> heme.Range {
+    let line = if draft.first == id { 1u64 } else { 2u64 }
+    if draft.preface { line += 1 }
+    let start = if draft.preface { enc.units(" ") } else { 0u64 }
+    let end = start + enc.units(if draft.padded { "§ 1" } else { "§1" })
+    heme.Range {
+        start: heme.Position { line, character: start }, end: heme.Position { line, character: end }
+    }
+}
+
+priv fn model_match(peer: ModelDraft, title: ModelTitle, id: u64) -> bool {
+    peer.version > 0 && peer.title == title && title != .Unnamed && (peer.first == id || peer.second == id)
+}
+
+priv fn check_publication(drafts: [ModelDraft], i: u64, enc: heme.Encoding, last: heme.PublishedDiagnostics)
+    needs { std.test.Asserts } {
+    let draft = drafts[i]
+    assert last.version == .Some(draft.version)
+    let shared: Vec<u64> = []
+    for id in [draft.first, draft.second] {
+        for j in 0..drafts.len() {
+            if i != j && model_match(drafts[j], draft.title, id) {
+                shared.push(id)
+                break
+            }
+        }
+    }
+    if shared.is_empty() { assert last.diagnostics.is_empty(); return }
+    assert last.diagnostics.len() == 1
+    let issue = last.diagnostics[0]
+    let id = shared[0]
+    assert issue.code == .Some("ambiguous-heading") && issue.message.starts_with("${shared.len()} section number")
+    assert issue.range == model_range(draft, id, enc)
+    assert issue.related_information.len() == 1
+    let peer = issue.related_information[0].location
+    let j = for k in 0..drafts.len() { if peer.uri == model_uri(k) { break k } } else { drafts.len() }
+    assert j < drafts.len() && j != i
+    assert model_match(drafts[j], draft.title, id)
+    assert peer.range == model_range(drafts[j], id, enc)
+}
+
+test "Four drafts keep conflict counts, versions and destinations current" (seed: u64, mut t: std.Tape) {
+    let enc: heme.Encoding = match seed % 3 { 0 => .Utf16, 1 => .Utf8, _ => .Utf32 }
+    let c = heme.TestClient.with_options(server(), move heme.TestOptions { encoding: enc })?
+    let published = Map.new<str, heme.PublishedDiagnostics>()
+    let drafts = [ModelDraft {}, ModelDraft {}, ModelDraft {}, ModelDraft {}]
+    for _ in 0..12 {
+        let i = t.pick(drafts.len())
+        let uri = model_uri(i)
+        let version = drafts[i].version + 1
+        if version > 1 && t.pick(4) == 0 {
+            drafts[i] = ModelDraft {}
+            c.close(uri)?
+            assert c.diagnostics(uri).get()?.diagnostics.is_empty()
+        } else {
+            let first = t.pick(5) + 1
+            let second = (first + t.pick(4)) % 5 + 1
+            let title: ModelTitle = match t.pick(5) { 0 => .Unnamed, 1 | 2 => .Field, _ => .Observatory }
+            drafts[i] = ModelDraft { version, first, second, title, preface: t.pick(2) == 0, padded: t.pick(2) == 0 }
+            let body = model_text(drafts[i])
+            if version == 1 { c.open(uri, "uslaw", body)? } else { c.replace(uri, body)? }
+        }
+
+        // Keep the last publication as an editor would. A missing update
+        // can leave a stale link in a completely different tab.
+        for message in c.messages() {
+            assert message.method == "textDocument/publishDiagnostics"
+            let item = message.params<heme.PublishedDiagnostics>()?
+            published.insert(item.uri.clone(), move item)
+        }
+        for j in 0..drafts.len() {
+            if drafts[j].version == 0 { continue }
+            let last = published.get_view(model_uri(j)).get()?
+            check_publication(drafts, j, enc, last)
+        }
+    }
+    c.shutdown()?
+}

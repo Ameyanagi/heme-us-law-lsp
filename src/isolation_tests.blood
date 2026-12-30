@@ -1,0 +1,71 @@
+namespace uslawls
+
+test "Only uslaw can join the library, even if another mode sends US-looking text directly" {
+    for lang in ["jplaw", "plaintext", "markdown", "USLAW", ""] {
+        let s = server()
+        let _ = s.handle(INIT)?
+        let _ = s.handle(READY)?
+        let local = "Title 99\n§ 1. A section\nSee § 1."
+        let _ = s.handle(opened("b", "uslaw", local))?
+        let unexpected = opened("a", lang, local)
+        assert s.handle(unexpected)?.is_empty()
+        let ranged = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a","version":2},"contentChanges":[{"range":{"start":{"line":1,"character":5},"end":{"line":1,"character":6}},"text":"B"}]}}"#
+        for change in [ranged, replace_draft("a", 3, "$local\n§ 1. Duplicate")] {
+            assert s.handle(change)?.is_empty()
+            for method in ["definition", "references", "hover", "documentSymbol"] {
+                let reply = s.handle(query(method, 2, 5))?
+                assert reply.len() == 1 && reply[0].to_str()?.contains(r#""result":null"#)
+            }
+            assert s.handle(line_completion(2, 5))?[0].to_str()?.contains(r#""result":null"#)
+            let peer = query("references", 1, 2).replace("file:///a", "file:///b")
+            let refs = locations_in(s.handle(peer)?)?
+            assert refs.len() == 2
+            for loc in refs { assert loc.uri == "file:///b" }
+        }
+        // Ignored opens hold no overlay slot. A valid open needs no intervening close.
+        assert s.documents().version("file:///a").is_none()
+        assert warnings_in(s.handle(opened("a", "uslaw", local))?, "b")?.len() == 1
+    }
+}
+
+test "Closing a wrong-mode buffer stays silent even with a uslaw suffix" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    assert s.handle(opened("b.uslaw", "jplaw", "§ 1. Map"))?.is_empty()
+    assert s.handle(CLOSE.replace("file:///b", "file:///b.uslaw"))?.is_empty()
+    assert s.documents().len() == 0
+}
+
+test "An explicitly conflicting filename stays out of all providers and peer diagnostics" {
+    let c = heme.TestClient.new(server())?
+    let target = "file:///target.uslaw"
+    c.open(target, "uslaw", "Title 99\n§ 1. Map")?
+    for file in ["file:///draft.jplaw", "file:///draft.JpLaw", "untitled:test.jplaw", "file:///x.jplaw?v=2",
+                 "file:///x.jplaw#draft", "file:///x%2Ejplaw"] {
+        c.open(file, "uslaw", "Title 99\n§ 1. Duplicate\nSee § 1.")?
+        assert c.messages().is_empty()
+        c.replace(file, "Title 99\n§ 1. Still a duplicate\nSee § 1.")?
+        assert c.messages().is_empty()
+        assert c.symbols(file)?.is_none()
+        assert c.hover(file, pos(2, 5))?.is_none()
+        assert c.definition(file, pos(2, 5))?.is_none()
+        assert c.references(file, pos(2, 5), true)?.is_none()
+        assert c.completion(file, pos(2, 5))?.is_none()
+        assert c.references(target, pos(1, 1), true)?.get()?.len() == 1
+        c.close(file)?
+        assert c.diagnostics(target).is_none()
+    }
+    c.shutdown()?
+}
+
+test "Explicit uslaw selection enables neutral filenames and unsaved drafts" {
+    let c = heme.TestClient.new(server())?
+    let file = "file:///draft.txt"
+    let note = "untitled:Notes"
+    c.open(file, "uslaw", "Title 99\n§ 7. Orbit")?
+    c.open(note, "uslaw", "See 99 USC § 7.")?
+    assert c.definition(note, pos(0, 6))?.get()?[0].uri == file
+    assert c.symbols(file)?.get()?.len() == 1
+    c.shutdown()?
+}

@@ -1,0 +1,184 @@
+namespace uslawls
+
+// A draft gets at most one cross-document notice. Its local heading
+// ordinal remains valid during reuse. A peer range can move independently.
+priv struct Notice {
+    count: u64
+    first: u64
+    peer: Option<heme.Location> = .None
+}
+
+// Peers care about the set of named numbers, independent of spelling,
+// order or duplicate occurrences in the same draft.
+priv fn same_keys(a: Map<str, u64>, b: Map<str, u64>) -> bool {
+    if a.len() != b.len() { return false }
+    for key in a.keys_view() {
+        if !b.contains(key) { return false }
+    }
+    true
+}
+
+priv fn conflicting_keys(library: Library, scope: str) -> Set<str> {
+    let seen = Set.new<str>()
+    let shared = Set.new<str>()
+    if library.files.len() < 2 { return shared }
+    for outline in library.files.values_view() {
+        if outline.scope != scope { continue }
+        for key in outline.shared_keys.keys_view() {
+            if !seen.insert(key.clone()) { let _ = shared.insert(key.clone()) }
+        }
+    }
+    shared
+}
+
+priv fn first_range(outline: Outline, key: str) -> Option<heme.Range> {
+    let i = outline.shared_keys.get_view(key)?
+    .Some(outline.entries[outline.headings[i]].range)
+}
+
+priv fn notice_for(library: Library, uri: str, related: bool) -> Option<Notice> {
+    let outline = library.files.get_view(uri)?
+    let shared = library.conflicts.get_view(outline.scope)?
+    let first = outline.headings.len()
+    let count = 0u64
+    for key in outline.shared_keys.keys_view() {
+        if !shared.contains(key) { continue }
+        count += 1
+        first = std.num.min(first, outline.shared_keys.get_view(key)?)
+    }
+    if count == 0 { return .None }
+    let notice = Notice { count, first }
+    if related {
+        let key = outline.entries[outline.headings[first]].key
+        for other in library.files.values_view() {
+            if other.uri == uri { continue }
+            let .Some(range) = first_range(other, key) else { continue }
+            notice.peer = .Some(heme.Location { uri: other.uri.clone(), range })
+            break
+        }
+    }
+    .Some(move notice)
+}
+
+priv fn conflict_message(count: u64) -> str {
+    let subject = if count == 1 {
+        "1 section number also appears in another open draft"
+    } else { "$count section numbers also appear in other open drafts" }
+    "$subject of this title. Use Go to Definition to compare."
+}
+
+priv fn publish(library: Library, doc: heme.Document, mut client: heme.Client) {
+    let .Some(outline) = library.files.get_view(doc.uri()) else { return }
+    let problems = duplicates(outline)
+    if library.notices.get_view(doc.uri()) is .Some(notice) {
+        let range = outline.entries[outline.headings[notice.first]].range
+        let info = heme.Diagnostic {
+            range, severity: .Information, source: .Some("heme-us-law"), code: .Some("ambiguous-heading")
+            message: conflict_message(notice.count)
+        }
+        if notice.peer is .Some(peer) {
+            info.related_information.push(heme.RelatedInformation {
+                location: heme.Location { uri: peer.uri.clone(), range: peer.range }
+                message: "Matching section in another open draft"
+            })
+        }
+        problems.push(move info)
+    }
+    client.publish_diagnostics(doc, move problems)
+}
+
+priv fn update_notice(mut library: Library, doc: heme.Document, related: bool) {
+    if notice_for(library, doc.uri(), related) is .Some(notice) {
+        library.notices.insert(doc.uri().to_owned(), move notice)
+    } else {
+        let _ = library.notices.remove(doc.uri())
+    }
+}
+
+// Recompute the shared numbers when a draft enters or leaves a title or
+// changes which section numbers it defines.
+priv fn refresh(mut library: Library, workspace: heme.Workspace, scope: str, mut client: heme.Client) {
+    let shared = conflicting_keys(library, scope)
+    if shared.is_empty() {
+        let _ = library.conflicts.remove(scope)
+    } else {
+        library.conflicts.insert(scope.clone(), move shared)
+    }
+    let related = client.diagnostic_support().related
+    for uri in workspace.documents.uris() {
+        let .Some(outline) = library.files.get_view(uri) else { continue }
+        if outline.scope != scope { continue }
+        let .Some(doc) = workspace.documents.get(uri) else { continue }
+        update_notice(mut library, doc, related)
+        publish(library, doc, mut client)
+    }
+}
+
+// Even when the set of numbers stays fixed, the first matching heading
+// can move or change width. Republish only peers whose actual link moved.
+priv fn publish_edit(mut library: Library, ctx: heme.Context, mut client: heme.Client) {
+    let doc = ctx.document
+    publish(library, doc, mut client)
+    if !client.diagnostic_support().related || !library.notices.contains(doc.uri()) { return }
+    let .Some(changed) = library.files.get_view(doc.uri()) else { return }
+    for uri in ctx.workspace.documents.uris() {
+        let .Some(notice) = library.notices.get_view(uri) else { continue }
+        let .Some(peer) = notice.peer else { continue }
+        if peer.uri != doc.uri() { continue }
+        let .Some(source) = library.files.get_view(uri) else { continue }
+        let key = source.entries[source.headings[notice.first]].key
+        let .Some(range) = first_range(changed, key) else { continue }
+        if range == peer.range { continue }
+        let .Some(i) = library.notices.index_of_str_opt(uri) else { continue }
+        library.notices.with_value_mut(i, |mut item| {
+            item.peer = .Some(heme.Location { uri: doc.uri().to_owned(), range })
+        })
+        if ctx.workspace.documents.get(uri) is .Some(other) { publish(library, other, mut client) }
+    }
+}
+
+priv fn analyze(mut library: Library, ctx: heme.Context, mut client: heme.Client) {
+    let doc = ctx.document
+    // Raw LSP clients can send documents outside the editor selector.
+    // Only indexed drafts participate in queries or peer diagnostics.
+    if reserved_uri(doc.uri()) { return }
+    if ctx.previous is .Some(old) && library.files.index_of_str_opt(doc.uri()) is .Some(i) {
+        let valid = false
+        library.files.with_value_mut(i, |mut index| { valid = reuse(mut index, old, doc) })
+        if valid {
+            publish_edit(mut library, ctx, mut client)
+            return
+        }
+    }
+    rebuild(mut library, ctx, mut client)
+}
+
+priv fn rebuild(mut library: Library, ctx: heme.Context, mut client: heme.Client) {
+    let doc = ctx.document
+    let next = scan(doc)
+    let scope = next.scope.clone()
+    let changed = !next.shared_keys.is_empty()
+    let departed = ""
+    if library.files.get_view(doc.uri()) is .Some(old) {
+        if old.scope == scope {
+            changed = !same_keys(old.shared_keys, next.shared_keys)
+        } else if !old.shared_keys.is_empty() {
+            departed = old.scope.clone()
+        }
+    }
+    library.files.insert(doc.uri().to_owned(), move next)
+    if !departed.is_empty() { refresh(mut library, ctx.workspace, departed, mut client) }
+    if changed {
+        refresh(mut library, ctx.workspace, scope, mut client)
+    } else {
+        update_notice(mut library, doc, client.diagnostic_support().related)
+        publish_edit(mut library, ctx, mut client)
+    }
+}
+
+priv fn removed(mut library: Library, workspace: heme.Workspace, uri: str, _reason: heme.Removal,
+    mut client: heme.Client) {
+    let _ = library.notices.remove(uri)
+    let .Some(old) = library.files.remove(uri) else { return }
+    if !old.shared_keys.is_empty() { refresh(mut library, workspace, old.scope, mut client) }
+}

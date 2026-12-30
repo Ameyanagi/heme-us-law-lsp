@@ -1,0 +1,10 @@
+{
+  "description": "開いている米国法典の草稿内で条文と参照先に移動できます。",
+  "localOnly": "Heme US Law は、この端末上のファイルと未保存の草稿をローカルの実行ファイルで解析します。",
+  "command.openExample": "米国法典の例を開く",
+  "status.starting": "Heme US Law を起動中",
+  "status.active": "Heme US Law が動作中",
+  "status.stopped": "Heme US Law が停止中",
+  "status.local": "開いている米国法典の草稿だけをこの端末上で解析します。",
+  "status.unavailable": "解析を利用できません。出力パネルで Heme US Law を確認してください。"
+}
