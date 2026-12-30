@@ -55,6 +55,17 @@ priv fn abbreviation(left: str) -> bool {
     }
 }
 
+// A short label such as "div. A" is not a new sentence. Inside a
+// line, require an explicit capitalized lead-in.
+priv fn ends_sentence(gap: str, period: u64) -> bool {
+    let next = spaces(gap, period + 1)
+    if next == gap.len() { return !abbreviation(gap[..period]) }
+    if next == period + 1 || !std.text.is_ascii_upper(gap.byte(next)) { return false }
+    let end = gap.skip_bytes(next, |c| { std.text.is_ascii_alpha(c) })
+    let word = gap[next..end]
+    word.len() <= 20 && lead_word(word) && !section_connector(word)
+}
+
 // An intervening note can contain its own full stop. An unfinished
 // parenthetical cannot establish a fresh sentence outside the note.
 priv fn sentence_start(gap: str) -> u64 {
@@ -67,18 +78,7 @@ priv fn sentence_start(gap: str) -> u64 {
             at = end
             continue
         }
-        if ch.c == '.' && (at + 1 == gap.len() || blank(std.text.decode_char(gap, at + 1).c)) {
-            let next = spaces(gap, at + 1)
-            // A short label such as "div. A" is not a new sentence.
-            // Inside a line, require an explicit capitalized lead-in.
-            if next == gap.len() {
-                if !abbreviation(gap[..at]) { after = at + 1 }
-            } else if std.text.is_ascii_upper(gap.byte(next)) {
-                let end = gap.skip_bytes(next, |c| { std.text.is_ascii_alpha(c) })
-                let word = gap[next..end]
-                if word.len() <= 20 && lead_word(word) && !section_connector(word) { after = at + 1 }
-            }
-        }
+        if ch.c == '.' && ends_sentence(gap, at) { after = at + 1 }
         at += ch.len
     }
     after

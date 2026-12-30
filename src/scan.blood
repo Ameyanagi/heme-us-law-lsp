@@ -154,12 +154,62 @@ priv fn excerpt(text: str) -> view str from { text } {
     text[..text.floor_char_boundary(std.num.min(text.len(), 240))]
 }
 
-// A rejected item blocks later bare signs until a new sentence or a
-// closing note can restore scope. A new, explicitly prefixed title
-// takes the separate numeric path and needs no such recovery.
-priv fn can_restart(gap: str, had_entry: bool) -> bool {
-    if had_entry && (gap.contains(")") || gap.contains("）")) { return true }
-    gap.contains(".") && sentence_start(gap) > 0
+priv struct Rejected {
+    end: u64 = 0
+    cursor: u64 = 0
+    closes: Vec<u32> = []
+    malformed: bool = false
+}
+
+// Only a fresh sentence or a closing note can restore a rejected list.
+// Read the intervening bytes once, counting open notes so that a period
+// inside a note cannot restart local navigation. Explicit numeric Code
+// prefixes take a separate path.
+priv fn resume_at(mut run: Rejected, prefix: str, previous: u64) -> Option<u64> {
+    if run.malformed { return .None }
+    let at = std.num.max(previous, run.cursor)
+    let sentence = 0u64
+    let closed = false
+    while at < prefix.len() {
+        let ch = std.text.decode_char(prefix, at)
+        if ch.c == '(' || ch.c == '（' {
+            run.closes.push(if ch.c == '(' { ')' } else { '）' })
+        } else if ch.c == ')' || ch.c == '）' {
+            let removed = try run.closes.pop()
+            if removed is .Ok(expected) {
+                if expected != ch.c {
+                    run.malformed = true
+                    return .None
+                }
+            } else {
+                // The previous accepted citation was inside this note.
+                // Discard any apparent sentence break before its close.
+                sentence = 0
+            }
+            if at >= run.end { closed = true }
+        } else if ch.c == '.' && at >= run.end && run.closes.is_empty() && ends_sentence(prefix, at) {
+            sentence = at
+        }
+        at += ch.len
+    }
+    run.cursor = at
+    if sentence != 0 { return .Some(sentence) }
+    // A short parenthetical can reconnect to the last accepted entry.
+    if closed && previous != 0 && prefix.len() - previous <= MAX_JOIN { return .Some(0) }
+    .None
+}
+
+priv fn scan_source(doc: heme.Document, outline: Outline, number: u64, prefix: view str,
+    prev: u64, last: Option<view Entry>, mut rejected: Rejected) -> Option<SignSource> {
+    if rejected.end != 0 {
+        let begin = resume_at(mut rejected, prefix, prev)?
+        if begin != 0 {
+            let rest: view str = prefix[begin..]
+            return sign_source(doc, number, rest, Trail { gap: rest }, outline.scope)
+        }
+    }
+    let trail = trail_at(doc, outline, number, prefix, prev, last)
+    sign_source(doc, number, prefix, trail, outline.scope)
 }
 
 // Track the end of a rejected run separately from the last accepted
@@ -170,7 +220,7 @@ priv fn scan_line(mut outline: Outline, doc: heme.Document, number: u64, line: s
     let enc = doc.encoding()
     let at = lead
     let prev = 0u64
-    let rejected = 0u64
+    let rejected = Rejected {}
     let column = 0u64
     while at < line.len() {
         let b = line.byte(at)
@@ -182,27 +232,21 @@ priv fn scan_line(mut outline: Outline, doc: heme.Document, number: u64, line: s
         // The numeric form already matched its source as a unit.
         // Both "section" and § must check their preceding authority.
         if !std.text.is_ascii_digit(b) {
-            if rejected != 0 && !can_restart(line[rejected..at], prev != 0) {
-                rejected = hit.end
-                at = hit.end
-                continue
-            }
             let last = if outline.entries.is_empty() { seed } else { outline.entries.get_view(outline.entries.len() - 1) }
-            let trail = trail_at(doc, outline, number, line[..at], prev, last)
-            let source = sign_source(doc, number, line[..at], trail, outline.scope)
+            let source = scan_source(doc, outline, number, line[..at], prev, last, mut rejected)
             if source is .Some(found) && resolve_title(doc, number, line, outline.scope, found, mut hit) {
                 if found.wrapped { hit.heading = false }
             } else {
-                rejected = hit.end
+                rejected.end = hit.end
                 at = hit.end
                 continue
             }
         } else if split_source(doc, number, line, hit.end) {
-            rejected = hit.end
+            rejected.end = hit.end
             at = hit.end
             continue
         }
-        rejected = 0
+        if rejected.end != 0 { rejected = Rejected {} }
         column += enc.units(line[prev..at])
         let start = heme.Position { line: number, character: column }
         column += enc.units(line[at..hit.end])

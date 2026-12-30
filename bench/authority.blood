@@ -3,14 +3,19 @@ namespace uslawls
 // Measure just the indexer, with one physical line and a known result.
 // Compare growth at the same fourfold step for supported and rejected lists.
 @derive(Copy)
-priv enum SignList { Accepted, Rejected, Unclosed }
+priv enum SignList { Accepted, Rejected, Unclosed, Regulations, Prose, Notes }
 
 priv fn measure_signs(mut b: std.perf.Bencher, kind: SignList, count: u64) -> u64 ensures { total => total > 0 } {
-    let first = if kind is .Accepted { "See 98 U.S.C. § 1" } else { "45 C.F.R. § 1" }
-    let chunk = if kind is .Unclosed { " ( § 2" } else { ", § 2" }
+    let (first, chunk, expected) = match kind {
+        .Accepted => ("See 98 U.S.C. § 1", ", § 2", count + 1),
+        .Rejected => ("45 C.F.R. § 1", ", § 2", 0u64),
+        .Unclosed => ("45 C.F.R. § 1", " ( § 2", 0u64),
+        .Regulations => ("", "42 C.F.R. § 1 ", 0u64),
+        .Prose => ("See § 1 (x) ", "foo § 1 ", 1u64),
+        .Notes => ("See § 1 (x) ", "foo § 1 (x) ", 1u64),
+    }
     let text = "Title 99\n$first"
     text.push(chunk.repeat(count))
-    let expected = if kind is .Accepted { count + 1 } else { 0 }
     let doc = heme.Document.new("file:///list.uslaw", "uslaw", 1, move text, .Utf16)
     let total = 0u64
     while b.step() {
@@ -27,3 +32,19 @@ pub fn bench_signs_rejected_16k(mut b: std.perf.Bencher) -> u64 { measure_signs(
 pub fn bench_signs_accepted_1k(mut b: std.perf.Bencher) -> u64 { measure_signs(mut b, .Accepted, 1000) }
 pub fn bench_signs_accepted_16k(mut b: std.perf.Bencher) -> u64 { measure_signs(mut b, .Accepted, 16000) }
 pub fn bench_signs_unclosed_16k(mut b: std.perf.Bencher) -> u64 { measure_signs(mut b, .Unclosed, 16000) }
+pub fn bench_signs_regulations_6k(mut b: std.perf.Bencher) -> u64 { measure_signs(mut b, .Regulations, 6000) }
+pub fn bench_signs_prose_6k(mut b: std.perf.Bencher) -> u64 { measure_signs(mut b, .Prose, 6000) }
+pub fn bench_signs_notes_6k(mut b: std.perf.Bencher) -> u64 { measure_signs(mut b, .Notes, 6000) }
+
+pub fn bench_duplicates_40k(mut b: std.perf.Bencher) -> u64 ensures { total => total > 0 } {
+    let text = "Title 99\n"
+    text.push("§ 1. Duplicate\n".repeat(40000))
+    let doc = heme.Document.new("file:///repeated.uslaw", "uslaw", 1, move text, .Utf16)
+    let total = 0u64
+    while b.step() {
+        let index = scan(doc)
+        if index.repeats.len() != 39999 { return 0 }
+        total += duplicates(index).len()
+    }
+    total
+}

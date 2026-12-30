@@ -238,7 +238,10 @@ entries can still take time proportional to the document size.
 
 Use `blood bench --frozen -k signs` to compare [single-line scans](bench/authority.blood).
 The fixtures repeat a section sign 1,000 to 16,000 times after a known
-or unsupported source, including a run of unclosed notes.
+or unsupported source. Additional fixtures cover repeated regulations,
+prose, balanced notes and unfinished parentheses. Run
+`blood bench --frozen -k duplicates_40k` to measure indexing and
+warning construction for 40,000 repeated headings before serialization.
 
 ## Origin and license
 

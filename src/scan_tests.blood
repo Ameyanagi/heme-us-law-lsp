@@ -72,3 +72,25 @@ test "A rejected inner sign does not leak from a balanced note or reset an unfin
     let open = "See 45 C.F.R. (rejected § 1. See "
     expect_source("$US_DRAFT${open}§ 102", "${open}§ 1", "", "")
 }
+
+test "Rejected signs only resume at clear sentence boundaries outside pending notes" {
+    for piece in ["foo § 1 (x) ", "42 C.F.R. § 1. See ", "foo § 1) ", "foo § 1 (see § 2) "] {
+        let before = "See § 1 (x) "
+        before.push(piece.repeat(128))
+        let left = "${before}45 C.F.R. § 2"
+        expect_source("$US_DRAFT$left and § 102.", "$left and § 1", "", "")
+        expect_source("$US_DRAFT$left. See § 102.", "$left. See § 1", "US:99#102", "US:99")
+    }
+    let open = "See 42 C.F.R. (see § 1"
+    open.push(". See § 2".repeat(128))
+    expect_source("$US_DRAFT$open. See § 102.", "$open. See § 1", "", "")
+    expect_source("$US_DRAFT$open). See § 102.", "$open). See § 1", "US:99#102", "US:99")
+}
+
+test "Rejected-note recovery and completion agree on nested or malformed closing marks" {
+    let body = "98 USC § 101 (see 99 USC § 200 and 42 C.F.R. § 2. See terms) and "
+    expect_source("$US_DRAFT${body}§ 102.", "${body}§ 1", "US:98#102", "US:98")
+    for damaged in ["42 C.F.R. (see § 101）. See ", "42 C.F.R. （see § 101). See "] {
+        expect_source("$US_DRAFT${damaged}§ 102.", "${damaged}§ 1", "", "")
+    }
+}

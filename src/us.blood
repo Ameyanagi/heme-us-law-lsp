@@ -201,8 +201,10 @@ priv fn wrapped_source(doc: heme.Document, number: u64, trail: Trail, local: str
     .Some(SignSource {})
 }
 
+priv const MAX_JOIN: u64 = 512
+
 priv fn section_join(gap: str) -> bool {
-    if gap.len() > 512 { return false }
+    if gap.len() > MAX_JOIN { return false }
     let at = spaces(gap, 0)
     if after_word(gap, at, "et") is .Some(seq) && matches(gap, seq, "seq.") {
         at = spaces(gap, seq + 4)
