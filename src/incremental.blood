@@ -51,16 +51,16 @@ priv fn patch(mut index: Outline, move replacement: Outline, change: heme.LineCh
     true
 }
 
-priv fn last_on_line(outline: Outline, line: u64) -> Option<view Entry> from { outline } {
+priv fn last_on_line(outline: Outline, doc: heme.Document, line: u64) -> Option<view Entry> from { outline } {
     let end = std.slice.partition_point(outline.entries, |e| { e.range.end.line <= line })
     if end == 0 { return .None }
     let entry = outline.entries.get_view(end - 1)?
-    if entry.range.end.line == line { return .Some(entry) }
+    if entry.range.end.line == line { return outer_item(doc, outline, entry) }
     .None
 }
 
 // With identical physical text the following line can only see the last
-// item's identity, its endpoint in that text and whether it was a heading.
+// outer item's identity, its endpoint and whether it was a heading.
 priv fn same_context(a: Option<view Entry>, b: Option<view Entry>) -> bool {
     let .Some(left) = a else { return b.is_none() }
     let .Some(right) = b else { return false }
@@ -81,7 +81,7 @@ priv fn reuse(mut index: Outline, previous: heme.Document, doc: heme.Document) -
     // citation. Skip an unchanged title header, but include a file-local
     // first line if it can contain a citation.
     if change.start > first + 1 || index.scope.is_empty() { change.start -= 1 }
-    let seed: Option<view Entry> = if change.start == 0 { .None } else { last_on_line(index, change.start - 1) }
+    let seed: Option<view Entry> = if change.start == 0 { .None } else { last_on_line(index, previous, change.start - 1) }
     // Follow wrapped lists until the incoming context for the next
     // unchanged line agrees with the previous scan.
     let replacement = Outline { uri: "", scope: index.scope.clone() }
@@ -93,8 +93,8 @@ priv fn reuse(mut index: Outline, previous: heme.Document, doc: heme.Document) -
             scan_line(mut replacement, doc, number, line, lead, seed)
         }
         if number == change.end {
-            let old = last_on_line(index, change.previous_end)
-            let new = last_on_line(replacement, number)
+            let old = last_on_line(index, previous, change.previous_end)
+            let new = last_on_line(replacement, doc, number)
             change.previous_end += 1
             change.end += 1
             if same_context(old, new) { break }

@@ -46,10 +46,11 @@ priv fn abbreviation(left: str) -> bool {
     let at = left.rskip_bytes(left.len(), |c| { std.text.is_ascii_alpha(c) })
     let size = left.len() - at
     if size == 1 { return true }
-    if size < 2 || size > 5 { return false }
+    if size < 2 || size > 6 { return false }
     match std.text.ascii_lower_str(left[at..].clone()) {
         "seq" | "supp" | "app" | "sec" | "stat" | "pub" | "vol" | "art" | "ed" | "rev" | "no" | "pt" |
-        "div" | "tit" | "subch" | "subpt" | "ch" | "cl" | "para" | "cmt" | "tbl" | "reg" => true,
+        "div" | "tit" | "subch" | "subpt" | "ch" | "cl" | "para" | "cmt" | "tbl" | "reg" |
+        "par" | "subsec" | "subcl" | "etc" | "al" | "et" => true,
         _ => false,
     }
 }

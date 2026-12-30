@@ -90,6 +90,8 @@ The scanner carries a named title through a joined list. For example,
 both signs in `98 U.S.C. § 101 et seq. and § 102` refer to title 98.
 It does not expand `et seq.` or identify an edition from a note like
 `(Supp. V)`. A citation can wrap after a title or a list comma.
+If a list continues after a balanced note containing a citation,
+the list keeps its outer title even across a line break.
 A same-line trailing title can also qualify repeated pinpoints or a list
 of bare signs. Both numbers in `See § 101 and § 102 of title 98` belong
 to title 98. A title explicitly written before an earlier item stays
@@ -107,8 +109,10 @@ skips conflicting explicit titles, including a foreign title paired with
 `section 10 of title 40 (California)`. An abbreviation or an unknown label
 inside an unsupported list does not reliably mark a sentence boundary.
 An explicit restart like `. See § 101` is easier to recognize.
-Unfamiliar lead-ins and connectors can suppress genuine citations. Prefer a clear phrase like `See § 101`
-or include the title. Ambiguous prose, tables of contents, amendments,
+Unfamiliar lead-ins and connectors can suppress genuine citations.
+A capitalized name before a connector can look like another source.
+Prefer a clear phrase like `See § 101` or include the title.
+Ambiguous prose, tables of contents, amendments,
 ranges, lists with omitted signs and references to other authorities
 can be missed or misread.
 

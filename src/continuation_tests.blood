@@ -160,3 +160,42 @@ test "A source before and after the same sign must agree for indexing and comple
         expect_source("${US_DRAFT}See 98 U.S.C.\n§ 102 $suffix.", "§ 1", "", "")
     }
 }
+
+test "A hard wrap after a nested citation keeps the outer list authority" {
+    for ending in ["\n", "\r\n", "\r"] {
+        for note in ["(see 99 U.S.C. § 200)", "(see 97 USC § 200 (see 99 USC § 201))"] {
+            let body = "98 U.S.C. § 101 $note"
+            expect_source("$US_DRAFT$body${ending}and § 102.", "and § 1", "US:98#102", "US:98")
+            expect_source("$US_DRAFT$body,${ending}§ 102.", "§ 1", "US:98#102", "US:98")
+            expect_source("$US_DRAFT$body.${ending}§ 102.", "§ 1", "US:99#102", "US:99")
+        }
+    }
+}
+
+test "A trailing note or an unknown source above a sign cannot create a local heading" {
+    for left in ["42 C.F.R. § 101 (see 99 U.S.C. § 200)", "See Unrelated Gazette,", "See ERISA",
+                 "See 98 USC (2018)", "98 U. S. C. (2018)", "98 U.S.C. Annotated", "98 U.S.C. Appendix"] {
+        let text = "$US_DRAFT$left\n§ 102. Foreign heading"
+        expect_source(text, "§ 1", "", "")
+        let outline = scan(sample("uslaw", text, .Utf16))
+        std.test.assert_msg(outline.headings.len() == 1 && duplicates(outline).is_empty(), text)
+    }
+}
+
+test "A connector after an unknown source cannot restore local scope" {
+    for left in ["See Unrelated Gazette, and ", "See ERISA or ", "See 98 USC (2018), and ",
+                 "See 98 U. S. C. (2018) and ", "See 98 U.S.C. Annotated, and ", "98 U.S.C. Appendix and "] {
+        expect_source("$US_DRAFT${left}§ 102.", "${left}§ 1", "", "")
+    }
+}
+
+test "Subdivision labels preserve rejection even at the end of a physical line" {
+    for left in ["See Pub. L. 117-58, div. A, and ", "See 42 C.F.R. § 101, subpt. A, and ",
+                 "See 42 C.F.R. § 101, tit. II, and ", "See 42 C.F.R. § 101, ch. B, and ",
+                 "See 98 U.S.C. § 101, div. A, and ", "See UCC § 101 etc. (note) and "] {
+        expect_source("$US_DRAFT${left}§ 102.", "${left}§ 1", "", "")
+    }
+    for label in ["par.", "etc.", "al.", "et.", "subcl.", "subsec."] {
+        expect_source("${US_DRAFT}See 42 C.F.R. § 101, $label\n§ 102.", "§ 1", "", "")
+    }
+}

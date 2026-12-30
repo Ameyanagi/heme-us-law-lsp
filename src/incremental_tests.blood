@@ -123,3 +123,17 @@ test "Versioned diagnostics match a full rebuild through peer edits, invalidatio
         for i in 0..actual.len() { assert actual[i].to_str()? == expected[i].to_str()? }
     }
 }
+
+test "A changing outer authority must propagate past an unchanged parenthetical citation" {
+    for enc in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let tail = "\n§ 101 (see 99 USC § 200)\r\nand § 102,\r§ 103."
+        let previous = sample("uslaw", "${US_DRAFT}See 98 USC$tail", enc)
+        let index = scan(previous)
+        for authority in ["See 97 USC", "See 42 C.F.R.", "See 98 USC"] {
+            let next = sample("uslaw", "$US_DRAFT$authority$tail", enc)
+            assert reuse(mut index, previous, next)
+            compare_scan(index, next)
+            previous = move next
+        }
+    }
+}

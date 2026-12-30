@@ -108,6 +108,19 @@ priv fn preceding(outline: Outline, point: heme.Position) -> Option<view Entry> 
     outline.entries.get_view(i - 1)
 }
 
+// A line can end in a note containing a citation to a different title.
+// Its surrounding list continues from the item before that note.
+priv fn outer_item(doc: heme.Document, outline: Outline, entry: view Entry) -> Option<view Entry> from { outline, entry } {
+    let line = entry.range.end.line
+    let raw = doc.line(line)?
+    if !raw.contains(")") && !raw.contains("）") { return .Some(entry) }
+    let after = doc.line_prefix(entry.range.end)?.len()
+    let .Some(open) = surrounding_note(raw, after) else { return .Some(entry) }
+    let outer = preceding(outline, heme.Position { line, character: doc.encoding().units(raw[..open]) })?
+    if outer.range.end.line != line { return .None }
+    .Some(outer)
+}
+
 priv fn trail_at(doc: heme.Document, outline: Outline, line: u64, prefix: view str, after: u64,
     last: Option<view Entry>) -> Trail from { prefix, last, outline } {
     if surrounding_note(prefix, after) is .Some(open) {
@@ -121,7 +134,7 @@ priv fn trail_at(doc: heme.Document, outline: Outline, line: u64, prefix: view s
     let gap: view str = prefix[after..]
     if last is .Some(entry) {
         if entry.range.end.line == line { return Trail { gap, prior: last } }
-        if entry.range.end.line + 1 == line { return Trail { gap, above: last } }
+        if entry.range.end.line + 1 == line { return Trail { gap, above: outer_item(doc, outline, entry) } }
     }
     Trail { gap }
 }

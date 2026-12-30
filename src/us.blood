@@ -118,6 +118,13 @@ priv fn section_connector(word: str) -> bool {
     }
 }
 
+priv fn lead_modifier(word: str) -> bool {
+    match std.text.ascii_lower_str(word) {
+        "as" | "provided" | "stated" | "pursuant" => true,
+        _ => false,
+    }
+}
+
 // Look behind punctuation and short lead-ins as well as conjunctions.
 // "the UCC (" and "the Trial Act, as provided in" still name sources.
 priv fn before_lead(text: str) -> view str from { text } {
@@ -133,7 +140,7 @@ priv fn before_lead(text: str) -> view str from { text } {
         let at = end.rskip_bytes(end.len(), |c| { std.text.is_ascii_alpha(c) })
         if at == end.len() || end.len() - at > 20 { break }
         let word = end[at..]
-        if !lead_word(word) && word != "as" && word != "provided" && word != "stated" && word != "pursuant" { break }
+        if !lead_word(word) && !lead_modifier(word) { break }
         end = trim_end(end[..at])
     }
     end
@@ -144,6 +151,10 @@ priv fn unsupported_source(text: str) -> bool {
     if end.is_empty() { return false }
     if std.text.is_ascii_digit(end.byte(end.len() - 1)) { return true }
     if end.starts_with("(") && pinpoint_end(end, 0) == end.len() { return false }
+    // "Gazette, and" and "ERISA or" can still identify a source.
+    // Keep ordinary lowercase prose such as "the rule, see".
+    let word = end.rskip_bytes(end.len(), |c| { std.text.is_ascii_alpha(c) })
+    if word < end.len() && std.text.is_ascii_upper(end.byte(word)) && end.len() < trim_end(text).len() { return true }
     let tail = end.floor_char_boundary(end.len() - std.num.min(end.len(), 160))
     let last = std.text.ascii_lower_str(end[tail..].clone())
     if last.contains("restatement") || last.contains("c.f.r.") || last.contains("c. f. r.") ||
@@ -155,7 +166,8 @@ priv fn unsupported_source(text: str) -> bool {
         let start = last.len() - suffix.len()
         if start == 0 || !std.text.is_ascii_alnum(last.byte(start - 1)) { return true }
     }
-    last.ends_with(")") && (last.contains("u.s.c.") || last.contains("c.f.r."))
+    last.ends_with(")") && (last.contains("u.s.c.") || last.contains("c.f.r.") ||
+        last.contains("u. s. c.") || last.contains("usc ") || last.contains("u.s. code"))
 }
 
 // The previous physical line supplies a dangling authority or the prior
