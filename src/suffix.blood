@@ -106,6 +106,7 @@ priv fn list_tail(line: str, start: u64, local: str) -> Option<Citation> {
 // Only a bare list risks inheriting a later item's trailing source.
 priv fn split_source(doc: heme.Document, number: u64, line: str, end: u64, bare: bool) -> bool {
     let at = spaces(line, end)
+    if line.matches_at(at, ".") { return false }
     let comma = line.matches_at(at, ",")
     if at != line.len() && (!comma || spaces(line, at + 1) != line.len()) {
         if !bare || joined_item(line, at) != .Some(line.len()) { return false }
@@ -135,7 +136,10 @@ priv fn resolve_title(doc: heme.Document, number: u64, line: str, local: str,
     hit.scope = source.scope.clone()
     let end = hit.end
     let bare = !source.inherited && source.scope.is_empty()
-    if bare && hit.next_sign > 0 {
+    if hit.next_sign > 0 {
+        // Another sign on this line precludes a split suffix here.
+        // Only the first bare item needs to look ahead for a shared title.
+        if !bare { return true }
         let .Some(tail) = list_tail(line, hit.next_sign, local) else { return false }
         end = tail.end
         bare = tail.inherit_title
