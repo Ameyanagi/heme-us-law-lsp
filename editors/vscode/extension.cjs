@@ -1,17 +1,13 @@
 const { readFile } = require('node:fs/promises')
 const path = require('node:path')
 const vscode = require('vscode')
-const { LanguageClient, RevealOutputChannelOn, State, TransportKind } = require('vscode-languageclient/node')
+const { LanguageClient, RevealOutputChannelOn, TransportKind } = require('vscode-languageclient/node')
+const { reserved, trackStatus } = require('./status.cjs')
 
-const messages = vscode.env.language.startsWith('ja') ? require('./package.nls.ja.json') : require('./package.nls.json')
 const documentSelector = [
   { language: 'uslaw', scheme: 'file' },
   { language: 'uslaw', scheme: 'untitled' }
 ]
-
-function reserved(doc) {
-  return doc.uri.path.toLowerCase().endsWith('.jplaw')
-}
 
 // VS Code can restore a tab without creating its TextDocument until focus.
 // Prime a bounded number of already-open file tabs, never a directory.
@@ -71,16 +67,6 @@ async function openPair() {
   }
 }
 
-function showState(status, state) {
-  const starting = state === State.Starting
-  const active = state === State.Running
-  const { Information, Warning } = vscode.LanguageStatusSeverity
-  status.busy = starting
-  status.severity = starting || active ? Information : Warning
-  status.text = messages[starting ? 'status.starting' : active ? 'status.active' : 'status.stopped']
-  status.detail = messages[starting || active ? 'status.local' : 'status.unavailable']
-}
-
 // Keep startup errors in Output and the scoped language status, including
 // errors for which the client normally forces a separate notification.
 class DraftClient extends LanguageClient {
@@ -94,9 +80,6 @@ let client
 exports.activate = async function (context) {
   context.subscriptions.push(vscode.commands.registerCommand('heme-us-law.openExample', openPair))
   const status = vscode.languages.createLanguageStatusItem('heme-us-law', documentSelector)
-  context.subscriptions.push(status)
-  status.name = 'Heme US Law'
-  showState(status, State.Starting)
 
   const command = path.join(__dirname, 'bin', 'heme-us-law-lsp')
   client = new DraftClient(
@@ -109,13 +92,13 @@ exports.activate = async function (context) {
       initializationFailedHandler: () => false
     }
   )
-  context.subscriptions.push(client.onDidChangeState(({ newState }) => showState(status, newState)))
+  context.subscriptions.push(status, trackStatus(client, status))
   // The language client synchronizes existing documents when it starts.
   await primeTabs()
   try {
     await client.start()
   } catch {
-    showState(status, State.StartFailed)
+    // The status item and Output keep the startup failure visible.
   }
 }
 

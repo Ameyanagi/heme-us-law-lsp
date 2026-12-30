@@ -4,6 +4,8 @@
   "command.openExample": "Open Example",
   "status.starting": "Heme US Law starting",
   "status.active": "Heme US Law active",
+  "status.inactive": "Heme US Law inactive",
+  "status.reserved": "Files ending in .jplaw are excluded from US Code analysis.",
   "status.stopped": "Heme US Law stopped",
   "status.local": "Only open US Code drafts are analyzed on this computer.",
   "status.unavailable": "Local analysis is unavailable. Check Heme US Law in Output."

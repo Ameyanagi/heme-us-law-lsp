@@ -75,8 +75,10 @@ the folder. Focus a skipped or slow tab to load it before navigating.
 
 Text wraps in US Code drafts. The language configuration treats a section
 number and its pinpoint as one word and defines matching brackets.
-The language status shows the state of local analysis. For startup
-errors, see **Output → Heme US Law**.
+The section sign, en and em dashes, nonbreaking hyphen and curly quotes
+are allowed in this mode's Unicode highlighting. Other character warnings
+stay enabled. The language status reports local analysis as inactive for a
+reserved filename. For startup errors, see **Output → Heme US Law**.
 
 ## Recognized forms
 

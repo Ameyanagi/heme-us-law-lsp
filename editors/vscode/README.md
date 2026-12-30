@@ -21,7 +21,11 @@ log in the station draft. Use **Shift+F12** to find its references.
 
 Open a local `.uslaw` file or press **Ctrl+K M** and select **US Code draft**
 in a local file or unsaved tab. Plain text stays inactive until selected.
-The `.jplaw` suffix is reserved for a different product.
+The `.jplaw` suffix is reserved for a different product. Language status
+shows Heme US Law as inactive on such files even under a manual override.
+
+US Code drafts wrap prose and allow common drafting punctuation such
+as § and en dashes without suppressing warnings for invisible characters.
 
 At startup the extension can load up to eight already-open `.uslaw` tabs
 in the same editor group and workspace folder. It skips hidden paths and

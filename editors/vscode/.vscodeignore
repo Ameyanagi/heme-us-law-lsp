@@ -6,6 +6,7 @@
 !package.nls.json
 !package.nls.ja.json
 !extension.cjs
+!status.cjs
 !uslaw-language-configuration.json
 !bin/heme-us-law-lsp
 !examples/observatory.uslaw

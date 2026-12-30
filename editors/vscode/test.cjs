@@ -131,7 +131,7 @@ async function checkCommands(extension) {
     const names = (await fs.readdir(extension.extensionPath)).filter(name => name !== '.vsixmanifest')
     assert.deepEqual(names.sort(), [
       'LICENSE.txt', 'bin', 'examples', 'extension.cjs', 'node_modules', 'package.json', 'package.nls.ja.json',
-      'package.nls.json', 'readme.md', 'uslaw-language-configuration.json'
+      'package.nls.json', 'readme.md', 'status.cjs', 'uslaw-language-configuration.json'
     ].sort(), 'only extension runtime files and notices belong in a VSIX')
     assert.deepEqual(await fs.readdir(path.join(extension.extensionPath, 'bin')), ['heme-us-law-lsp'])
   }
@@ -180,6 +180,7 @@ async function tryExample(other) {
   assert.equal(unicode.ambiguousCharacters, true)
   assert.notEqual(unicode.allowedCharacters['\u200b'], true)
   assert.equal(unicode.nonBasicASCII, settings(other).unicode.nonBasicASCII)
+  for (const mark of '§–—‑“”‘’') assert.equal(unicode.allowedCharacters[mark], true, mark)
   await closeUntitled(target)
   assert.equal((await ask('Definition', source, citation)).length, 0)
   await hover(source, citation, 'Title 98')
@@ -369,6 +370,43 @@ async function coldLaunch(extension, limits) {
   console.log('Heme US Law passed cold launch and first definition' + (limits ? ' with mixed tabs' : ''))
 }
 
+// The public VS Code API cannot enumerate language status items. Bind
+// the shipped handler to a sink and switch actual documents and states.
+async function checkStatus(extension, draft, reserved) {
+  const installed = extension.extensionPath
+  const { State } = require(require.resolve('vscode-languageclient/node', { paths: [installed] }))
+  const { trackStatus } = require(path.join(installed, 'status.cjs'))
+  for (const [locale, filename] of [['en-US', 'package.nls.json'], ['ja-JP', 'package.nls.ja.json']]) {
+    const labels = require(path.join(installed, filename))
+    const events = new vscode.EventEmitter()
+    const item = {}
+    await vscode.window.showTextDocument(draft, { preview: false })
+    const binding = trackStatus({ state: State.Starting, onDidChangeState: events.event }, item, locale)
+    try {
+      assert.equal(item.busy, true)
+      assert.equal(item.text, labels['status.starting'])
+      events.fire({ newState: State.Running })
+      assert.equal(item.busy, false)
+      assert.equal(item.text, labels['status.active'])
+      assert.equal(item.detail, labels['status.local'])
+      await vscode.window.showTextDocument(reserved, { preview: false })
+      assert.equal(item.text, labels['status.inactive'])
+      assert.match(item.detail, /\.jplaw/)
+      events.fire({ newState: State.StartFailed })
+      assert.equal(item.text, labels['status.inactive'])
+      await vscode.window.showTextDocument(draft, { preview: false })
+      assert.equal(item.text, labels['status.stopped'])
+      assert.equal(item.severity, vscode.LanguageStatusSeverity.Warning)
+      events.fire({ newState: State.Running })
+      assert.equal(item.text, labels['status.active'])
+      assert.equal(item.severity, vscode.LanguageStatusSeverity.Information)
+    } finally {
+      binding.dispose()
+      events.dispose()
+    }
+  }
+}
+
 exports.run = async function () {
   assert.equal(vscode.workspace.workspaceFolders?.[0].uri.fsPath, process.env.USLAWLS_TEST_FILES)
   assert.equal(vscode.workspace.isTrusted, false, 'exercise the extension in Restricted Mode')
@@ -407,6 +445,7 @@ exports.run = async function () {
   await outline(conflicting, [])
   await diagnostics(conflicting)
   assert.equal((await ask('Definition', conflicting, '98 USC § 101')).length, 0)
+  await checkStatus(ext, us, conflicting)
   await vscode.languages.setTextDocumentLanguage(conflicting, 'plaintext')
 
   await definition(us, '§ 102a-2(a)(1)', us, '§ 102a–2')

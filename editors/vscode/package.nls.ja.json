@@ -4,6 +4,8 @@
   "command.openExample": "米国法典の例を開く",
   "status.starting": "Heme US Law を起動中",
   "status.active": "Heme US Law が動作中",
+  "status.inactive": "Heme US Law は無効です",
+  "status.reserved": "拡張子が .jplaw のファイルは米国法典の解析対象外です。",
   "status.stopped": "Heme US Law が停止中",
   "status.local": "開いている米国法典の草稿だけをこの端末上で解析します。",
   "status.unavailable": "解析を利用できません。出力パネルで Heme US Law を確認してください。"
