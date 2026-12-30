@@ -27,9 +27,11 @@ shows Heme US Law as inactive on such files even under a manual override.
 US Code drafts wrap prose and allow common drafting punctuation such
 as § and en dashes without suppressing warnings for invisible characters.
 
-At startup the extension can load up to eight already-open `.uslaw` tabs
-in the same editor group and workspace folder. It skips hidden paths and
-files over 1 MiB. Select a skipped tab to load it. No directory is scanned.
+When you focus a local US Code draft, the extension can load up to eight
+already-open `.uslaw` tabs per editor group and workspace folder. It skips
+hidden paths within the folder, literal backslashes, symbolic links including
+linked directories, and files over 1 MiB. It waits up to 300 ms for a
+batch. Select a skipped or slow tab to load it. No directory is scanned.
 
 - Put a title such as `Title 99` on the first nonblank line to share
   section numbers across drafts of that title.

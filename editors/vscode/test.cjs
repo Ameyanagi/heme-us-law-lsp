@@ -131,7 +131,7 @@ async function checkCommands(extension) {
     const names = (await fs.readdir(extension.extensionPath)).filter(name => name !== '.vsixmanifest')
     assert.deepEqual(names.sort(), [
       'LICENSE.txt', 'bin', 'examples', 'extension.cjs', 'node_modules', 'package.json', 'package.nls.ja.json',
-      'package.nls.json', 'readme.md', 'status.cjs', 'uslaw-language-configuration.json'
+      'package.nls.json', 'readme.md', 'status.cjs', 'tabs.cjs', 'uslaw-language-configuration.json'
     ].sort(), 'only extension runtime files and notices belong in a VSIX')
     assert.deepEqual(await fs.readdir(path.join(extension.extensionPath, 'bin')), ['heme-us-law-lsp'])
   }
@@ -330,44 +330,187 @@ async function exampleSuite(plain) {
   console.log('Heme US Law passed the example command, authority changes, linked notices, language switching and scoped settings')
 }
 
-async function coldLaunch(extension, limits) {
-  const file = name => path.resolve(process.env.USLAWLS_TEST_FILES, name)
-  const active = () => vscode.window.activeTextEditor
-  const tabs = () => vscode.window.tabGroups.activeTabGroup.tabs
-    .filter(tab => tab.input instanceof vscode.TabInputText).map(tab => tab.input.uri.fsPath)
-  const loaded = name => vscode.workspace.textDocuments.find(doc => doc.fileName === file(name))
-  const source = file('observatory.uslaw')
-  const target = file('station.uslaw')
+const file = name => path.resolve(process.env.USLAWLS_TEST_FILES, name)
+const active = () => vscode.window.activeTextEditor
+const tabs = () => vscode.window.tabGroups.activeTabGroup.tabs
+  .filter(tab => tab.input instanceof vscode.TabInputText).map(tab => tab.input.uri.fsPath)
+const loaded = name => vscode.workspace.textDocuments.find(doc => doc.fileName === file(name))
+
+async function waitFor(check, message) {
   for (let i = 0; i < 150; i++) {
-    if (extension.isActive && active()?.document.fileName === source &&
-        active().selection.active.line === 3 && tabs().includes(target)) break
+    if (check()) return
     await new Promise(resolve => setTimeout(resolve, 60))
   }
-  assert.ok(extension.isActive)
+  assert.fail(message)
+}
+
+// Never open or focus the target and never retry the provider.
+async function firstJump(doc, title, name) {
+  const point = at(doc, title + ' U.S.C. § 101')
+  const hits = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', doc.uri, point)
+  assert.equal(hits.length, 1, 'first definition request should find ' + name)
+  const hit = hits[0]
+  assert.equal((hit.targetUri || hit.uri).fsPath, file(name))
+  assert.equal(loaded(name).getText(hit.targetSelectionRange || hit.range), '§ 101')
+  assert.equal(active().document, doc)
+  assert.equal(loaded('unopened.uslaw'), undefined)
+}
+
+// Hold an exact turn between preflight and opening. The real editor cannot
+// deterministically close a tab while the first lstat is pending.
+async function checkBarrier(extension, source, peer) {
+  const { restoreTabs } = require(path.join(extension.extensionPath, 'tabs.cjs'))
+  const focus = new vscode.EventEmitter()
+  const changes = new vscode.EventEmitter()
+  const cancel = new vscode.CancellationTokenSource()
+  const group = {}
+  const tab = uri => ({ group, input: new vscode.TabInputText(uri) })
+  const target = tab(vscode.Uri.file(file('saved/station.uslaw')))
+  group.tabs = [tab(source.uri), tab(peer.uri), target]
+  group.activeTab = group.tabs[0]
+  const window = {
+    activeTextEditor: { document: source },
+    tabGroups: { activeTabGroup: group, onDidChangeTabs: changes.event },
+    onDidChangeActiveTextEditor: focus.event
+  }
+  const opened = []
+  const workspace = {
+    textDocuments: [source, peer],
+    getWorkspaceFolder: uri => vscode.workspace.getWorkspaceFolder(uri),
+    onDidChangeWorkspaceFolders: vscode.workspace.onDidChangeWorkspaceFolders,
+    async openTextDocument(uri) { opened.push(uri.fsPath) }
+  }
+  const subscriptions = [focus, changes, cancel]
+  try {
+    const { prepare, middleware } = restoreTabs({ subscriptions }, { window, workspace })
+    const interrupted = prepare()
+    group.tabs.pop()
+    await interrupted
+    assert.deepEqual(opened, [], 'recheck tab membership before opening')
+
+    // A different active source in the same group and project needs the
+    // same pending companion. All four requests must wait for it.
+    group.tabs.push(target)
+    changes.fire({ opened: [target] })
+    const ready = prepare()
+    window.activeTextEditor = { document: peer }
+    group.activeTab = group.tabs[1]
+    focus.fire(window.activeTextEditor)
+    const requests = Object.values(middleware).map(provide =>
+      provide(peer, { isCancellationRequested: false }, () => opened.slice()))
+    const cancelled = middleware.provideDefinition(peer, cancel.token, () => assert.fail('cancelled request sent'))
+    cancel.cancel()
+    await ready
+    const results = await Promise.all(requests)
+    assert.equal(results.length, 4)
+    for (const result of results) assert.deepEqual(result, [target.input.uri.fsPath])
+    assert.equal(await cancelled, undefined)
+    focus.fire(window.activeTextEditor)
+    await prepare()
+    assert.equal(opened.length, 1, 'refocus cannot renew the budget')
+  } finally {
+    for (const item of subscriptions) item.dispose()
+  }
+}
+
+async function coldLaunch(extension, suite) {
+  const source = file('observatory.uslaw')
+  const target = file('station.uslaw')
+  await waitFor(() => extension.isActive && active()?.document.fileName === source &&
+    active().selection.active.line === 3 && tabs().includes(target), 'start at the cross-title citation')
   const doc = active().document
-  assert.equal(doc.fileName, source)
   const point = at(doc, '98 U.S.C. § 101')
   assert.ok(active().selection.active.isEqual(point))
-  assert.ok(tabs().includes(target))
-  // Do not open or focus the target and do not retry the provider.
-  const hits = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', doc.uri, point)
-  assert.equal(hits.length, 1, 'first definition request should find the already-open station tab')
-  const hit = hits[0]
-  assert.equal((hit.targetUri || hit.uri).fsPath, target)
-  assert.equal(loaded('station.uslaw').getText(hit.targetSelectionRange || hit.range), '§ 101')
-  assert.equal(active().document, doc)
+  if (suite === 'guard') {
+    const guarded = ['.station.uslaw', 'nested/.notes/station.uslaw', 'nested\\.notes\\station.uslaw', 'nested\\station.uslaw',
+      'local-link.uslaw', 'external-link.uslaw', 'linked/station.uslaw', 'nested/linked/station.uslaw']
+    for (const name of guarded) assert.ok(tabs().includes(file(name)), name + ' tab missing')
+    assert.deepEqual(guarded.filter(loaded), [], 'hidden, backslash and symlink paths must stay unloaded')
+  }
+  await firstJump(doc, '98', 'station.uslaw')
   assert.ok(active().selection.active.isEqual(point))
-  assert.equal(loaded('unopened.uslaw'), undefined)
-  if (limits) {
+  if (suite === 'limits') {
     assert.ok(loaded('extra1.uslaw'), 'a missing companion must not prevent another tab loading')
+    await vscode.window.showTextDocument(loaded('extra1.uslaw'), { preview: false })
+    await vscode.window.showTextDocument(doc, { preview: false })
+    await firstJump(doc, '98', 'station.uslaw')
     for (const name of ['notes.txt', 'other.jplaw', 'large.uslaw', '../outside.uslaw', 'missing.uslaw', 'extra8.uslaw']) {
       assert.ok(tabs().includes(file(name)), name)
       assert.equal(loaded(name), undefined, name + ' must remain unloaded')
     }
-  } else {
+  } else if (suite === 'launch') {
     assert.deepEqual(tabs().sort(), [source, target].sort())
+    await checkBarrier(extension, doc, loaded('station.uslaw'))
   }
-  console.log('Heme US Law passed cold launch and first definition' + (limits ? ' with mixed tabs' : ''))
+  console.log('Heme US Law passed first definition on ' + suite)
+}
+
+async function resume(extension, suite) {
+  const source = 'saved/observatory.uslaw'
+  const target = 'saved/station.uslaw'
+  await waitFor(() => active()?.document.fileName === file('notes.txt') && tabs().includes(file(target)),
+    'start on plain text with two background drafts')
+  assert.equal(extension.isActive, false)
+  assert.equal(loaded(source), undefined)
+  assert.equal(loaded(target), undefined)
+  if (suite === 'resumeExample') await vscode.commands.executeCommand(command)
+  else if (suite === 'resumeDraft') await create('Title 90\n§ 1. Separate draft')
+  else await vscode.workspace.openTextDocument(file(source))
+  await waitFor(() => extension.isActive, 'activate before focusing the saved draft')
+  if (suite === 'resumeApi') {
+    assert.deepEqual(await ask('Definition', loaded(source), '96 U.S.C. § 101'), [])
+    const reserved = await open('other.jplaw', 'plaintext')
+    const excluded = await vscode.languages.setTextDocumentLanguage(reserved, 'uslaw')
+    assert.deepEqual(await ask('Definition', excluded, '§ 31'), [])
+  }
+  assert.equal(loaded(target), undefined, 'an untitled, reserved or plain editor cannot trigger background loading')
+  const group = vscode.window.tabGroups.activeTabGroup
+  const show = viewColumn => vscode.window.showTextDocument(vscode.Uri.file(file(source)), { preview: false, viewColumn })
+  let split
+  if (suite === 'resumeGroups') {
+    split = await show(vscode.ViewColumn.Beside)
+    assert.notEqual(group, vscode.window.tabGroups.activeTabGroup)
+    assert.deepEqual(await ask('Definition', split.document, '96 U.S.C. § 101'), [])
+    assert.equal(loaded(target), undefined, 'do not restore tabs from another group')
+  } else if (suite === 'resumeRemoved') {
+    const tab = group.tabs.find(t => t.input.uri.fsPath === file(target))
+    assert.ok(await vscode.window.tabGroups.close(tab, true))
+    await waitFor(() => !tabs().includes(file(target)), 'close a background tab before focus')
+  } else if (suite === 'resumeRendered') {
+    const other = await vscode.workspace.openTextDocument(file(target))
+    await vscode.languages.setTextDocumentLanguage(other, 'plaintext')
+  }
+  const editor = await show(group.viewColumn)
+  if (suite === 'resumeRemoved' || suite === 'resumeRendered') {
+    assert.deepEqual(await ask('Definition', editor.document, '96 U.S.C. § 101'), [])
+    if (suite === 'resumeRemoved') {
+      assert.equal(loaded(target), undefined, 'do not load a closed tab')
+      console.log('Heme US Law passed removal of a background tab')
+      return
+    }
+    assert.equal(loaded(target).languageId, 'plaintext', 'leave an already loaded document in its own mode')
+    await vscode.languages.setTextDocumentLanguage(loaded(target), 'uslaw')
+  }
+  await firstJump(editor.document, '96', target)
+  if (split) await firstJump((await show(split.viewColumn)).document, '96', target)
+  if (suite === 'resumeExample') {
+    assert.equal(vscode.workspace.textDocuments.filter(d => d.isUntitled && d.languageId === 'uslaw').length, 2)
+  }
+  console.log('Heme US Law passed first definition after ' + suite)
+}
+
+async function projects(extension) {
+  assert.deepEqual(vscode.workspace.workspaceFolders.map(folder => folder.uri.fsPath), [file('.'), file('../other')])
+  await waitFor(() => active()?.document.fileName === file('observatory.uslaw') && extension.isActive,
+    'activate in the first workspace folder')
+  assert.equal(loaded('../other/observatory.uslaw'), undefined)
+  assert.equal(loaded('../other/station.uslaw'), undefined)
+  for (const [folder, title] of [['', '98'], ['../other/', '94'], ['', '98'], ['../other/', '94']]) {
+    const source = vscode.Uri.file(file(folder + 'observatory.uslaw'))
+    const editor = await vscode.window.showTextDocument(source, { preview: false })
+    await firstJump(editor.document, title, folder + 'station.uslaw')
+  }
+  console.log('Heme US Law passed first definition after workspace switches')
 }
 
 // The public VS Code API cannot enumerate language status items. Bind
@@ -414,10 +557,10 @@ exports.run = async function () {
   assert.ok(ext, 'the isolated profile must discover Heme US Law')
   assert.equal(ext.extensionPath, process.env.USLAWLS_TEST_EXTENSION)
   assert.equal(ext.packageJSON.capabilities?.untrustedWorkspaces?.supported, true)
-  if (['launch', 'limits'].includes(process.env.USLAWLS_SUITE)) {
-    await coldLaunch(ext, process.env.USLAWLS_SUITE === 'limits')
-    return
-  }
+  const suite = process.env.USLAWLS_SUITE
+  if (['launch', 'limits', 'guard'].includes(suite)) return coldLaunch(ext, suite)
+  if (suite.startsWith('resume')) return resume(ext, suite)
+  if (suite === 'projects') return projects(ext)
   const plain = await open('notes.txt', 'plaintext')
   const foreign = await open('other.jplaw', 'plaintext')
   await outline(plain, [])

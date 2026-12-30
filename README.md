@@ -67,11 +67,19 @@ until selected. The extension only synchronizes local files and unsaved
 tabs in this mode. A `.jplaw` suffix is reserved for another product
 and stays inactive even under a manual mode override.
 
-VS Code can restore a background tab before it loads the text. At startup,
-the extension asks VS Code to load up to eight other non-hidden
-`.uslaw` tabs in the active editor group and same workspace folder.
-It waits up to 300 ms and skips files larger than 1 MiB. It never scans
-the folder. Focus a skipped or slow tab to load it before navigating.
+VS Code can restore a background tab before it loads the text. When you
+focus a local US Code draft, the extension can ask VS Code to load other
+`.uslaw` tabs in that editor group and workspace folder. This works even
+if you started with an unsaved example. It never scans a directory or
+changes a tab's language mode. Drafts already loaded in US Code mode
+remain available across groups and folders.
+
+Each group has a budget of eight background candidates per workspace
+folder, shared across focus changes. The extension skips hidden paths
+within the folder, literal backslashes, symbolic links (including parent
+directories) and files larger than 1 MiB. Navigation, references, hover
+and completion wait up to 300 ms for a batch. Select a skipped or slow
+tab yourself to load it before navigating.
 
 Text wraps in US Code drafts. The language configuration treats a section
 number and its pinpoint as one word and defines matching brackets.
@@ -201,7 +209,10 @@ env -u DISPLAY scripts/test-vscode.sh --packaged
 ```
 
 The desktop tests use disposable copies and independent profiles for
-command and file activation in Restricted Mode. The packaged test installs
+command and file activation in Restricted Mode. They check the first
+definition request after changing groups or workspace folders and after
+opening unsaved examples. They also check that closed, hidden and linked
+tabs stay unloaded. The packaged test installs
 the VSIX in an isolated extension directory via the VS Code CLI and
 compares its binary with the local build. Only a manifest for the test
 driver uses the development path. The tests need GNU `timeout`, `xvfb-run`

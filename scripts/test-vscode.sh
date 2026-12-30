@@ -19,6 +19,29 @@ cp -R examples "$USLAWLS_TEST_FILES"
 cp examples/observatory.uslaw "$USLAWLS_TEST_FILES/notes.txt"
 printf '§ 31. Moon\n§ 31. Repeat\n' >"$USLAWLS_TEST_FILES/repeated.txt"
 cp "$USLAWLS_TEST_FILES/repeated.txt" "$USLAWLS_TEST_FILES/other.jplaw"
+# Saved drafts must remain distinguishable from the unsaved example
+# pair. Use different titles in each workspace folder.
+mkdir -p "$USLAWLS_TEST_FILES/saved" "$profile/other" "$profile/external" "$USLAWLS_TEST_FILES/nested/.notes"
+for draft in observatory station; do
+  sed -e 's/99/97/g' -e 's/98/96/g' "examples/$draft.uslaw" >"$USLAWLS_TEST_FILES/saved/$draft.uslaw"
+  sed -e 's/99/95/g' -e 's/98/94/g' "examples/$draft.uslaw" >"$profile/other/$draft.uslaw"
+done
+printf '%s\n' '{"folders":[{"path":"examples"},{"path":"other"}]}' >"$profile/both.code-workspace"
+cp examples/station.uslaw "$USLAWLS_TEST_FILES/unopened.uslaw"
+cp examples/station.uslaw "$USLAWLS_TEST_FILES/.station.uslaw"
+cp examples/station.uslaw "$USLAWLS_TEST_FILES/nested/.notes/station.uslaw"
+cp examples/station.uslaw "$USLAWLS_TEST_FILES/nested\\.notes\\station.uslaw"
+cp examples/station.uslaw "$USLAWLS_TEST_FILES/nested\\station.uslaw"
+cp examples/station.uslaw "$profile/external/station.uslaw"
+ln -s station.uslaw "$USLAWLS_TEST_FILES/local-link.uslaw"
+ln -s "$profile/external/station.uslaw" "$USLAWLS_TEST_FILES/external-link.uslaw"
+ln -s "$profile/external" "$USLAWLS_TEST_FILES/linked"
+ln -s "$profile/external" "$USLAWLS_TEST_FILES/nested/linked"
+truncate -s 1048577 "$USLAWLS_TEST_FILES/large.uslaw"
+cp examples/station.uslaw "$profile/outside.uslaw"
+touch "$USLAWLS_TEST_FILES"/extra{1..8}.uslaw
+cp -R "$USLAWLS_TEST_FILES" "$profile/original"
+cp -R "$profile/other" "$profile/other-original"
 # A terminal launched by VS Code inherits CLI hooks. Keep this test in its
 # own profile, and run the Electron executable so Xvfb lives until exit.
 unset ELECTRON_RUN_AS_NODE VSCODE_IPC_HOOK_CLI VSCODE_PORTABLE
@@ -77,23 +100,34 @@ if [[ -z "${DISPLAY:-}" && "$OSTYPE" == linux* ]]; then
 fi
 # Separate user data prevents a restored tab from activating the language
 # client before we test each cold start.
-for suite in launch limits examples drafts; do
+for suite in launch limits guard resumeDraft resumeExample resumeApi resumeGroups resumeRemoved resumeRendered projects examples drafts; do
   export USLAWLS_SUITE="$suite"
-  user="$profile/$suite"
+  user="$profile/user-$suite"
   mkdir -p "$user/User"
   cp "$profile/user-settings.json" "$user/User/settings.json"
   targets=("$USLAWLS_TEST_FILES")
-  if [[ "$suite" == launch || "$suite" == limits ]]; then
-    cp examples/station.uslaw "$USLAWLS_TEST_FILES/unopened.uslaw"
+  if [[ "$suite" == launch || "$suite" == limits || "$suite" == guard ]]; then
     targets+=(--goto "$USLAWLS_TEST_FILES/observatory.uslaw:4:29" "$USLAWLS_TEST_FILES/station.uslaw")
   fi
   if [[ "$suite" == limits ]]; then
-    truncate -s 1048577 "$USLAWLS_TEST_FILES/large.uslaw"
-    cp examples/station.uslaw "$profile/outside.uslaw"
-    touch "$USLAWLS_TEST_FILES"/extra{1..8}.uslaw
     targets+=("$USLAWLS_TEST_FILES/notes.txt" "$USLAWLS_TEST_FILES/other.jplaw"
               "$USLAWLS_TEST_FILES/large.uslaw" "$profile/outside.uslaw"
               "$USLAWLS_TEST_FILES/missing.uslaw" "$USLAWLS_TEST_FILES"/extra*.uslaw)
+  fi
+  if [[ "$suite" == guard ]]; then
+    targets+=("$USLAWLS_TEST_FILES/.station.uslaw" "$USLAWLS_TEST_FILES/nested/.notes/station.uslaw"
+              "$USLAWLS_TEST_FILES/nested\\.notes\\station.uslaw" "$USLAWLS_TEST_FILES/nested\\station.uslaw"
+              "$USLAWLS_TEST_FILES/local-link.uslaw"
+              "$USLAWLS_TEST_FILES/external-link.uslaw" "$USLAWLS_TEST_FILES/linked/station.uslaw"
+              "$USLAWLS_TEST_FILES/nested/linked/station.uslaw")
+  fi
+  if [[ "$suite" == resume* ]]; then
+    targets+=("$USLAWLS_TEST_FILES/notes.txt" "$USLAWLS_TEST_FILES/saved/observatory.uslaw"
+              "$USLAWLS_TEST_FILES/saved/station.uslaw")
+  fi
+  if [[ "$suite" == projects ]]; then
+    targets=("$profile/both.code-workspace" --goto "$USLAWLS_TEST_FILES/observatory.uslaw:4:29"
+             "$USLAWLS_TEST_FILES/station.uslaw" "$profile/other/observatory.uslaw" "$profile/other/station.uslaw")
   fi
   if ! timeout 90s "${display[@]}" "$editor" \
     --user-data-dir="$user" --extensions-dir="$profile/extensions" \
@@ -109,4 +143,6 @@ for suite in launch limits examples drafts; do
     exit 1
   }
   cmp "$profile/user-settings.json" "$user/User/settings.json"
+  diff --no-dereference -r "$profile/original" "$USLAWLS_TEST_FILES"
+  diff --no-dereference -r "$profile/other-original" "$profile/other"
 done
