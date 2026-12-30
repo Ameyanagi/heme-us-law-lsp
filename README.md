@@ -52,6 +52,13 @@ In a Japanese interface, run **Heme US Law: 米国法典の例を開く**.
 The command and server status follow the editor language. Section
 previews, suggestions and diagnostic explanations use English.
 
+To try the saved files instead, open the examples folder with both drafts.
+The cursor starts on the cross-title reference.
+
+```sh
+code --new-window examples --goto examples/observatory.uslaw:4:29 examples/station.uslaw
+```
+
 ### Use your own drafts
 
 Open a local `.uslaw` file. For a plain `.txt` file or an unsaved tab,
@@ -59,6 +66,12 @@ press **Ctrl+K M** and choose **US Code draft**. Plain text stays inactive
 until selected. The extension only synchronizes local files and unsaved
 tabs in this mode. A `.jplaw` suffix is reserved for another product
 and stays inactive even under a manual mode override.
+
+VS Code can restore a background tab before it loads the text. At startup,
+the extension asks VS Code to load up to eight other non-hidden
+`.uslaw` tabs in the active editor group and same workspace folder.
+It waits up to 300 ms and skips files larger than 1 MiB. It never scans
+the folder. Focus a skipped or slow tab to load it before navigating.
 
 Text wraps in US Code drafts. The language configuration treats a section
 number and its pinpoint as one word and defines matching brackets.

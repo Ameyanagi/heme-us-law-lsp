@@ -23,6 +23,10 @@ Open a local `.uslaw` file or press **Ctrl+K M** and select **US Code draft**
 in a local file or unsaved tab. Plain text stays inactive until selected.
 The `.jplaw` suffix is reserved for a different product.
 
+At startup the extension can load up to eight already-open `.uslaw` tabs
+in the same editor group and workspace folder. It skips hidden paths and
+files over 1 MiB. Select a skipped tab to load it. No directory is scanned.
+
 - Put a title such as `Title 99` on the first nonblank line to share
   section numbers across drafts of that title.
 - Start a heading with a section sign, number, period and caption.

@@ -77,17 +77,30 @@ if [[ -z "${DISPLAY:-}" && "$OSTYPE" == linux* ]]; then
 fi
 # Separate user data prevents a restored tab from activating the language
 # client before we test each cold start.
-for suite in examples drafts; do
+for suite in launch limits examples drafts; do
   export USLAWLS_SUITE="$suite"
   user="$profile/$suite"
   mkdir -p "$user/User"
   cp "$profile/user-settings.json" "$user/User/settings.json"
+  targets=("$USLAWLS_TEST_FILES")
+  if [[ "$suite" == launch || "$suite" == limits ]]; then
+    cp examples/station.uslaw "$USLAWLS_TEST_FILES/unopened.uslaw"
+    targets+=(--goto "$USLAWLS_TEST_FILES/observatory.uslaw:4:29" "$USLAWLS_TEST_FILES/station.uslaw")
+  fi
+  if [[ "$suite" == limits ]]; then
+    truncate -s 1048577 "$USLAWLS_TEST_FILES/large.uslaw"
+    cp examples/station.uslaw "$profile/outside.uslaw"
+    touch "$USLAWLS_TEST_FILES"/extra{1..8}.uslaw
+    targets+=("$USLAWLS_TEST_FILES/notes.txt" "$USLAWLS_TEST_FILES/other.jplaw"
+              "$USLAWLS_TEST_FILES/large.uslaw" "$profile/outside.uslaw"
+              "$USLAWLS_TEST_FILES/missing.uslaw" "$USLAWLS_TEST_FILES"/extra*.uslaw)
+  fi
   if ! timeout 90s "${display[@]}" "$editor" \
     --user-data-dir="$user" --extensions-dir="$profile/extensions" \
     --disable-telemetry --disable-updates --disable-gpu --skip-welcome --skip-release-notes \
     --extensionDevelopmentPath="$driver" \
     --extensionTestsPath="$PWD/editors/vscode/test.cjs" \
-    "$USLAWLS_TEST_FILES" </dev/null >"$profile/test.log" 2>&1; then
+    "${targets[@]}" </dev/null >"$profile/test.log" 2>&1; then
     tail -80 "$profile/test.log" >&2
     exit 1
   fi

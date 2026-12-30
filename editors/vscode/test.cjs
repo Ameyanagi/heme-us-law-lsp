@@ -321,6 +321,46 @@ async function exampleSuite(plain) {
   console.log('Heme US Law passed the example command, authority changes, linked notices, language switching and scoped settings')
 }
 
+async function coldLaunch(extension, limits) {
+  const file = name => path.resolve(process.env.USLAWLS_TEST_FILES, name)
+  const active = () => vscode.window.activeTextEditor
+  const tabs = () => vscode.window.tabGroups.activeTabGroup.tabs
+    .filter(tab => tab.input instanceof vscode.TabInputText).map(tab => tab.input.uri.fsPath)
+  const loaded = name => vscode.workspace.textDocuments.find(doc => doc.fileName === file(name))
+  const source = file('observatory.uslaw')
+  const target = file('station.uslaw')
+  for (let i = 0; i < 150; i++) {
+    if (extension.isActive && active()?.document.fileName === source &&
+        active().selection.active.line === 3 && tabs().includes(target)) break
+    await new Promise(resolve => setTimeout(resolve, 60))
+  }
+  assert.ok(extension.isActive)
+  const doc = active().document
+  assert.equal(doc.fileName, source)
+  const point = at(doc, '98 U.S.C. § 101')
+  assert.ok(active().selection.active.isEqual(point))
+  assert.ok(tabs().includes(target))
+  // Do not open or focus the target and do not retry the provider.
+  const hits = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', doc.uri, point)
+  assert.equal(hits.length, 1, 'first definition request should find the already-open station tab')
+  const hit = hits[0]
+  assert.equal((hit.targetUri || hit.uri).fsPath, target)
+  assert.equal(loaded('station.uslaw').getText(hit.targetSelectionRange || hit.range), '§ 101')
+  assert.equal(active().document, doc)
+  assert.ok(active().selection.active.isEqual(point))
+  assert.equal(loaded('unopened.uslaw'), undefined)
+  if (limits) {
+    assert.ok(loaded('extra1.uslaw'), 'a missing companion must not prevent another tab loading')
+    for (const name of ['notes.txt', 'other.jplaw', 'large.uslaw', '../outside.uslaw', 'missing.uslaw', 'extra8.uslaw']) {
+      assert.ok(tabs().includes(file(name)), name)
+      assert.equal(loaded(name), undefined, name + ' must remain unloaded')
+    }
+  } else {
+    assert.deepEqual(tabs().sort(), [source, target].sort())
+  }
+  console.log('Heme US Law passed cold launch and first definition' + (limits ? ' with mixed tabs' : ''))
+}
+
 exports.run = async function () {
   assert.equal(vscode.workspace.workspaceFolders?.[0].uri.fsPath, process.env.USLAWLS_TEST_FILES)
   assert.equal(vscode.workspace.isTrusted, false, 'exercise the extension in Restricted Mode')
@@ -328,6 +368,10 @@ exports.run = async function () {
   assert.ok(ext, 'the isolated profile must discover Heme US Law')
   assert.equal(ext.extensionPath, process.env.USLAWLS_TEST_EXTENSION)
   assert.equal(ext.packageJSON.capabilities?.untrustedWorkspaces?.supported, true)
+  if (['launch', 'limits'].includes(process.env.USLAWLS_SUITE)) {
+    await coldLaunch(ext, process.env.USLAWLS_SUITE === 'limits')
+    return
+  }
   const plain = await open('notes.txt', 'plaintext')
   const foreign = await open('other.jplaw', 'plaintext')
   await outline(plain, [])
