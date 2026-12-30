@@ -52,3 +52,23 @@ test "Partial citations retain nonoverlapping, reversible Unicode ranges" (seed:
         last = b
     }
 }
+
+test "Rejecting a long run of signs retains authority until a clear restart" {
+    for fragment in [", § 1", " and § 1"] {
+        let left = "45 C.F.R. § 1"
+        left.push(fragment.repeat(128))
+        let text = "$US_DRAFT$left and § 102"
+        expect_source(text, "$left and § 1", "", "")
+        let reset = "$left. See "
+        expect_source("$US_DRAFT${reset}§ 102", "${reset}§ 1", "US:99#102", "US:99")
+        let explicit = "$left and 98 U.S.C. "
+        expect_source("$US_DRAFT${explicit}§ 102", "${explicit}§ 1", "US:98#102", "US:98")
+    }
+}
+
+test "A rejected inner sign does not leak from a balanced note or reset an unfinished note" {
+    let lead = "98 USC § 101 (see 45 C.F.R. § 8) and "
+    expect_source("$US_DRAFT${lead}§ 102", "${lead}§ 1", "US:98#102", "US:98")
+    let open = "See 45 C.F.R. (rejected § 1. See "
+    expect_source("$US_DRAFT${open}§ 102", "${open}§ 1", "", "")
+}

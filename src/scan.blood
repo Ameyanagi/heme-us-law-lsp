@@ -134,13 +134,23 @@ priv fn excerpt(text: str) -> view str from { text } {
     text[..text.floor_char_boundary(std.num.min(text.len(), 240))]
 }
 
-// Only visit likely starts, and count each span of UTF-8 at most once
-// when converting positions. No rescan of the whole prefix per citation.
+// A rejected item blocks later bare signs until a new sentence or a
+// closing note can restore scope. A new, explicitly prefixed title
+// takes the separate numeric path and needs no such recovery.
+priv fn can_restart(gap: str, had_entry: bool) -> bool {
+    if had_entry && (gap.contains(")") || gap.contains("）")) { return true }
+    gap.contains(".") && sentence_start(gap) > 0
+}
+
+// Track the end of a rejected run separately from the last accepted
+// entry. Advancing this cursor leaves editor columns and note nesting
+// unchanged and avoids scanning a growing list on every rejected sign.
 priv fn scan_line(mut outline: Outline, doc: heme.Document, number: u64, line: str, lead: u64,
     seed: Option<view Entry>) {
     let enc = doc.encoding()
     let at = lead
     let prev = 0u64
+    let rejected = 0u64
     let column = 0u64
     while at < line.len() {
         let b = line.byte(at)
@@ -152,20 +162,24 @@ priv fn scan_line(mut outline: Outline, doc: heme.Document, number: u64, line: s
         // The numeric form already matched its source as a unit.
         // Both "section" and § must check their preceding authority.
         if !std.text.is_ascii_digit(b) {
-            let last = if outline.entries.is_empty() { seed } else { outline.entries.get_view(outline.entries.len() - 1) }
-            let trail = trail_at(doc, outline, number, line[..at], prev, last)
-            let .Some(source) = sign_source(doc, number, line[..at], trail, outline.scope) else {
+            if rejected != 0 && !can_restart(line[rejected..at], prev != 0) {
+                rejected = hit.end
                 at = hit.end
                 continue
             }
-            if source.wrapped { hit.heading = false }
-            if hit.inherit_title {
-                hit.scope = move source.scope
-            } else if !accepts_suffix(source, hit.scope) {
+            let last = if outline.entries.is_empty() { seed } else { outline.entries.get_view(outline.entries.len() - 1) }
+            let trail = trail_at(doc, outline, number, line[..at], prev, last)
+            let source = sign_source(doc, number, line[..at], trail, outline.scope)
+            if source is .Some(found) && (hit.inherit_title || accepts_suffix(found, hit.scope)) {
+                if found.wrapped { hit.heading = false }
+                if hit.inherit_title { hit.scope = found.scope.clone() }
+            } else {
+                rejected = hit.end
                 at = hit.end
                 continue
             }
         }
+        rejected = 0
         column += enc.units(line[prev..at])
         let start = heme.Position { line: number, character: column }
         column += enc.units(line[at..hit.end])

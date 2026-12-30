@@ -1,0 +1,29 @@
+namespace uslawls
+
+// Measure just the indexer, with one physical line and a known result.
+// Compare growth at the same fourfold step for supported and rejected lists.
+@derive(Copy)
+priv enum SignList { Accepted, Rejected, Unclosed }
+
+priv fn measure_signs(mut b: std.perf.Bencher, kind: SignList, count: u64) -> u64 ensures { total => total > 0 } {
+    let first = if kind is .Accepted { "See 98 U.S.C. § 1" } else { "45 C.F.R. § 1" }
+    let chunk = if kind is .Unclosed { " ( § 2" } else { ", § 2" }
+    let text = "Title 99\n$first"
+    text.push(chunk.repeat(count))
+    let expected = if kind is .Accepted { count + 1 } else { 0 }
+    let doc = heme.Document.new("file:///list.uslaw", "uslaw", 1, move text, .Utf16)
+    let total = 0u64
+    while b.step() {
+        let result = scan(doc)
+        if result.entries.len() != expected { return 0 }
+        total += result.entries.len() + 1
+    }
+    total
+}
+
+pub fn bench_signs_rejected_1k(mut b: std.perf.Bencher) -> u64 { measure_signs(mut b, .Rejected, 1000) }
+pub fn bench_signs_rejected_4k(mut b: std.perf.Bencher) -> u64 { measure_signs(mut b, .Rejected, 4000) }
+pub fn bench_signs_rejected_16k(mut b: std.perf.Bencher) -> u64 { measure_signs(mut b, .Rejected, 16000) }
+pub fn bench_signs_accepted_1k(mut b: std.perf.Bencher) -> u64 { measure_signs(mut b, .Accepted, 1000) }
+pub fn bench_signs_accepted_16k(mut b: std.perf.Bencher) -> u64 { measure_signs(mut b, .Accepted, 16000) }
+pub fn bench_signs_unclosed_16k(mut b: std.perf.Bencher) -> u64 { measure_signs(mut b, .Unclosed, 16000) }
