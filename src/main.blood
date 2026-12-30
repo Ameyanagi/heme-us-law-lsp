@@ -28,15 +28,18 @@ priv fn candidates(library: Library, source: str, entry: Entry) -> Vec<heme.Loca
     found
 }
 
-priv fn definition(mut library: Library, ctx: heme.Context, pos: heme.Position) -> heme.Answer<Vec<heme.Location>> {
+priv fn definition(mut library: Library, ctx: heme.Context, pos: heme.Position,
+    mut _client: heme.Client) -> heme.Answer<heme.GotoResult> {
     let .Some(entry) = selected(library, ctx, pos, .Caret) else { return .Empty }
     let found = candidates(library, ctx.document.uri(), entry)
     if found.is_empty() { return .Empty }
-    .Value(move found)
+    .Value(.Locations(move found))
 }
 
-priv fn references(mut library: Library, ctx: heme.Context, pos: heme.Position,
-    include: bool) -> heme.Answer<Vec<heme.Location>> {
+priv fn references(mut library: Library, ctx: heme.Context, params: heme.ReferenceParams,
+    mut _client: heme.Client) -> heme.Answer<Vec<heme.Location>> {
+    let pos = params.position
+    let include = params.include_declaration
     let .Some(entry) = selected(library, ctx, pos, .Caret) else { return .Empty }
     if candidates(library, ctx.document.uri(), entry).is_empty() { return .Empty }
     let results: Vec<heme.Location> = []
@@ -74,7 +77,8 @@ priv fn unavailable(library: Library, entry: Entry) -> str {
     "No draft of Title ${scope[3..]} is open. Open a draft starting with “Title ${scope[3..]}”."
 }
 
-priv fn hover(mut library: Library, ctx: heme.Context, pos: heme.Position) -> heme.Answer<heme.Hover> {
+priv fn hover(mut library: Library, ctx: heme.Context, pos: heme.Position,
+    mut _client: heme.Client) -> heme.Answer<heme.Hover> {
     let .Some(entry) = selected(library, ctx, pos, .Token) else { return .Empty }
     let found = candidates(library, ctx.document.uri(), entry)
     let count = found.len()

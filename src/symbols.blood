@@ -16,7 +16,7 @@ priv fn symbol_range(doc: heme.Document, start: u64, after: u64) -> heme.Range {
     heme.Range { start: first, end }
 }
 
-priv fn symbols(mut library: Library, ctx: heme.Context) -> heme.Answer<Vec<heme.DocumentSymbol>> {
+priv fn symbols(mut library: Library, ctx: heme.Context, mut _client: heme.Client) -> heme.Answer<Vec<heme.DocumentSymbol>> {
     let doc = ctx.document
     let .Some(outline) = library.files.get_view(doc.uri()) else { return .Empty }
     let results: Vec<heme.DocumentSymbol> = []

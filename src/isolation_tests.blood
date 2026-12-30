@@ -51,9 +51,9 @@ test "An explicitly conflicting filename stays out of all providers and peer dia
         assert c.symbols(file)?.is_none()
         assert c.hover(file, pos(2, 5))?.is_none()
         assert c.definition(file, pos(2, 5))?.is_none()
-        assert c.references(file, pos(2, 5), true)?.is_none()
+        assert c.references(file, position: pos(2, 5), include_declaration: true)?.is_none()
         assert c.completion(file, pos(2, 5))?.is_none()
-        assert c.references(target, pos(1, 1), true)?.get()?.len() == 1
+        assert c.references(target, position: pos(1, 1), include_declaration: true)?.get()?.len() == 1
         c.close(file)?
         assert c.diagnostics(target).is_none()
     }
@@ -66,7 +66,7 @@ test "Explicit uslaw selection enables neutral filenames and unsaved drafts" {
     let note = "untitled:Notes"
     c.open(file, "uslaw", "Title 99\n§ 7. Orbit")?
     c.open(note, "uslaw", "See 99 USC § 7.")?
-    assert c.definition(note, pos(0, 6))?.get()?[0].uri == file
+    assert definition_sites(c.definition(note, pos(0, 6))?).get()?[0].uri == file
     assert c.symbols(file)?.get()?.len() == 1
     c.shutdown()?
 }

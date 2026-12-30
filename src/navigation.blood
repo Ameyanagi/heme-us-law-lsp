@@ -45,7 +45,7 @@ priv fn prefix_at(doc: heme.Document, pos: heme.Position, before: view str, loca
 }
 
 priv fn completion(mut library: Library, ctx: heme.Context, pos: heme.Position,
-    _trigger: heme.CompletionTrigger) -> heme.Answer<heme.CompletionList> {
+    _trigger: heme.CompletionTrigger, mut _client: heme.Client) -> heme.Answer<heme.CompletionList> {
     let doc = ctx.document
     let .Some(local) = library.files.get_view(doc.uri()) else { return .Empty }
     let .Some(before) = ctx.line_prefix(pos) else { return .Empty }

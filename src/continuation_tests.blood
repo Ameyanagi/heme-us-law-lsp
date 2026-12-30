@@ -113,12 +113,12 @@ test "Edits before wrapped lists retarget all providers and never manufacture a 
     c.open(a, "uslaw", "$start$lead$tail")?
     assert c.diagnostics(a).get()?.diagnostics.is_empty()
     assert c.symbols(a)?.get()?.len() == 1
-    assert c.definition(a, query_at)?.get()?[0].uri == b
+    assert definition_sites(c.definition(a, query_at)?).get()?[0].uri == b
     assert c.hover(a, query_at)?.get()?.contents.value.contains(detail)
     let options = c.completion(a, query_at)?.get()?
     assert options.items[options.items.len() - 1].detail == .Some(detail)
-    assert c.references(b, pos(2, 1), false)?.get()?.len() == 1
-    assert c.references(a, pos(1, 1), false)?.get()?.is_empty()
+    assert c.references(b, position: pos(2, 1), include_declaration: false)?.get()?.len() == 1
+    assert c.references(a, position: pos(1, 1), include_declaration: false)?.get()?.is_empty()
 
     c.replace(a, "$start$forbidden$tail")?
     assert c.diagnostics(a).get()?.diagnostics.is_empty()
@@ -126,16 +126,16 @@ test "Edits before wrapped lists retarget all providers and never manufacture a 
     assert c.definition(a, query_at)?.is_none()
     assert c.hover(a, query_at)?.is_none()
     assert c.completion(a, query_at)?.is_none()
-    assert c.references(a, query_at, true)?.is_none()
-    assert c.references(b, pos(2, 1), false)?.get()?.is_empty()
-    assert c.references(a, pos(1, 1), false)?.get()?.is_empty()
+    assert c.references(a, position: query_at, include_declaration: true)?.is_none()
+    assert c.references(b, position: pos(2, 1), include_declaration: false)?.get()?.is_empty()
+    assert c.references(a, position: pos(1, 1), include_declaration: false)?.get()?.is_empty()
 
     c.replace(a, "$start$local$tail")?
     assert c.diagnostics(a).get()?.diagnostics.is_empty()
     assert c.symbols(a)?.get()?.len() == 1
-    assert c.definition(a, query_at)?.get()?[0].uri == a
+    assert definition_sites(c.definition(a, query_at)?).get()?[0].uri == a
     assert c.completion(a, query_at)?.get()?.items[0].detail == .Some(own)
-    assert c.references(a, pos(1, 1), false)?.get()?.len() == 1
+    assert c.references(a, position: pos(1, 1), include_declaration: false)?.get()?.len() == 1
     c.replace(a, "$start$lead$tail")?
     c.close(b)?
     assert c.definition(a, query_at)?.is_none()

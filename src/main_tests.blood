@@ -18,6 +18,12 @@ priv fn locations_in(result: Vec<std.bytes.Bytes>) -> Vec<heme.Location> fails {
     std.json.Cursor.new(result[0]).field("result")?.decode<Vec<heme.Location>>()?
 }
 
+// The server answers with a plain list, also for a single target.
+priv fn definition_sites(answer: Option<heme.GotoResult>) -> Option<Vec<heme.Location>> from {} {
+    let .Some(.Locations(found)) = answer else { return .None }
+    .Some(found.clone())
+}
+
 test "Definitions and references follow only matching US Code titles" {
     let s = server()
     let init = s.handle(INIT)?
@@ -91,7 +97,7 @@ test "Duplicate numbers across named drafts refresh both peers after close or a 
     for file in ["a", "b"] {
         let warnings = warnings_in(conflicts, file)?
         assert warnings.len() == 1
-        assert warnings[0].code == .Some("ambiguous-heading")
+        assert warnings[0].code == .Some(.Text("ambiguous-heading"))
         assert warnings[0].range.start.line == 1
     }
     assert locations_in(s.handle(query("definition", 2, 4))?)?.len() == 2

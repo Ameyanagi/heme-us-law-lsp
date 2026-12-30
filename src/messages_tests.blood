@@ -41,7 +41,7 @@ test "Untitled drafts include the source, stable machine codes and local links" 
     let published = c.diagnostics(uri).get()?
     assert published.diagnostics.len() == 1
     let issue = published.diagnostics[0]
-    assert issue.code == .Some("duplicate-heading")
+    assert issue.code == .Some(.Text("duplicate-heading"))
     assert issue.source == .Some("heme-us-law")
     assert issue.message.contains("line 1") && issue.message.contains("Duplicate")
     assert issue.related_information[0].message.contains("section number")

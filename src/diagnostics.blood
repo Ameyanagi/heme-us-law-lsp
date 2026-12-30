@@ -73,7 +73,7 @@ priv fn publish(library: Library, doc: heme.Document, mut client: heme.Client) {
     if library.notices.get_view(doc.uri()) is .Some(notice) {
         let range = outline.entries[outline.headings[notice.first]].range
         let info = heme.Diagnostic {
-            range, severity: .Information, source: .Some("heme-us-law"), code: .Some("ambiguous-heading")
+            range, severity: .Information, source: .Some("heme-us-law"), code: .Some(.Text("ambiguous-heading"))
             message: conflict_message(notice.count)
         }
         if notice.peer is .Some(peer) {
@@ -114,6 +114,13 @@ priv fn refresh(mut library: Library, workspace: heme.Workspace, scope: str, mut
     }
 }
 
+// Kept apart because Blood 0.0.26 refuses reads of ctx after this closure.
+priv fn relink(mut library: Library, index: u64, doc: heme.Document, range: heme.Range) {
+    library.notices.with_value_mut(index, |mut item| {
+        item.peer = .Some(heme.Location { uri: doc.uri().to_owned(), range })
+    })
+}
+
 // Even when the set of numbers stays fixed, the first matching heading
 // can move or change width. Republish only peers whose actual link moved.
 priv fn publish_edit(mut library: Library, ctx: heme.Context, mut client: heme.Client) {
@@ -130,11 +137,16 @@ priv fn publish_edit(mut library: Library, ctx: heme.Context, mut client: heme.C
         let .Some(range) = first_range(changed, key) else { continue }
         if range == peer.range { continue }
         let .Some(i) = library.notices.index_of_str_opt(uri) else { continue }
-        library.notices.with_value_mut(i, |mut item| {
-            item.peer = .Some(heme.Location { uri: doc.uri().to_owned(), range })
-        })
+        relink(mut library, i, doc, range)
         if ctx.workspace.documents.get(uri) is .Some(other) { publish(library, other, mut client) }
     }
+}
+
+// Kept apart because Blood 0.0.26 refuses reads of ctx after this closure.
+priv fn update_outline(mut library: Library, index: u64, old: heme.Document, doc: heme.Document) -> bool {
+    let valid = false
+    library.files.with_value_mut(index, |mut outline| { valid = reuse(mut outline, old, doc) })
+    valid
 }
 
 priv fn analyze(mut library: Library, ctx: heme.Context, mut client: heme.Client) {
@@ -143,9 +155,7 @@ priv fn analyze(mut library: Library, ctx: heme.Context, mut client: heme.Client
     // Only indexed drafts participate in queries or peer diagnostics.
     if reserved_uri(doc.uri()) { return }
     if ctx.previous is .Some(old) && library.files.index_of_str_opt(doc.uri()) is .Some(i) {
-        let valid = false
-        library.files.with_value_mut(i, |mut index| { valid = reuse(mut index, old, doc) })
-        if valid {
+        if update_outline(mut library, i, old, doc) {
             publish_edit(mut library, ctx, mut client)
             return
         }

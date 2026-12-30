@@ -1,6 +1,6 @@
 # Third-party notices
 
-This US product derives from [Heme Law at 9472fe4](https://github.com/Ameyanagi/heme-law-lsp/commit/9472fe4f9e743ef8ae0452dd7c83e5409f839047) and uses the [Heme framework](https://github.com/Ameyanagi/heme-lsp). Both are copyright 2026 Ameyanagi and contributors and available under `MIT OR Apache-2.0`. Both license texts are included in the repository and the extension.
+This US product derives from [Heme Law at 9472fe4](https://github.com/Ameyanagi/heme-law-lsp/commit/9472fe4f9e743ef8ae0452dd7c83e5409f839047) and uses the [Heme framework at 4fb9c4c](https://github.com/Ameyanagi/heme-lsp/tree/4fb9c4c58c669187d8344fdc48f63712a4eedec2). Both are copyright 2026 Ameyanagi and contributors and available under `MIT OR Apache-2.0`. Both license texts are included in the repository and the extension.
 
 The native programs use the [Blood 0.0.26 standard library and JSON-RPC package](https://github.com/anomalyco/blood/tree/v0.0.26). The corresponding [upstream notices](https://github.com/anomalyco/blood/blob/v0.0.26/THIRD-PARTY-NOTICES.md) describe the components of that distribution. The editor client uses the VS Code language client. Its runtime dependencies include their license files in `node_modules`.
 

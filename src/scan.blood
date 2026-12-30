@@ -330,7 +330,7 @@ priv fn duplicates(outline: Outline) -> Vec<heme.Diagnostic> {
             message.push(" Showing $WARNING_LIMIT of $count duplicate headings.")
         }
         problems.push(heme.Diagnostic {
-            range, severity: .Warning, source: .Some("heme-us-law"), code: .Some("duplicate-heading")
+            range, severity: .Warning, source: .Some("heme-us-law"), code: .Some(.Text("duplicate-heading"))
             message: move message
             related_information: [heme.RelatedInformation {
                 location: heme.Location { uri: outline.uri.clone(), range: original }

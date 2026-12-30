@@ -67,7 +67,7 @@ priv fn check_publication(drafts: [ModelDraft], i: u64, enc: heme.Encoding, last
     assert last.diagnostics.len() == 1
     let issue = last.diagnostics[0]
     let id = shared[0]
-    assert issue.code == .Some("ambiguous-heading") && issue.message.starts_with("${shared.len()} section number")
+    assert issue.code == .Some(.Text("ambiguous-heading")) && issue.message.starts_with("${shared.len()} section number")
     assert issue.range == model_range(draft, id, enc)
     assert issue.related_information.len() == 1
     let peer = issue.related_information[0].location

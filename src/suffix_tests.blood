@@ -101,10 +101,10 @@ test "Late qualifiers agree across definitions, hover, references and partial ed
     c.open(a, "uslaw", "${US_DRAFT}See § 102 and § 103 of title 98.")?
     c.open(b, "uslaw", "Title 98\n§ 102. Remote\n§ 103. Other")?
     let p = pos(2, 7)
-    assert c.definition(a, p)?.get()?[0].uri == b
+    assert definition_sites(c.definition(a, p)?).get()?[0].uri == b
     assert c.hover(a, p)?.get()?.contents.value.contains("Remote")
-    assert c.references(b, pos(1, 2), false)?.get()?.len() == 1
-    assert c.references(a, pos(1, 2), false)?.get()?.is_empty()
+    assert c.references(b, position: pos(1, 2), include_declaration: false)?.get()?.len() == 1
+    assert c.references(a, position: pos(1, 2), include_declaration: false)?.get()?.is_empty()
     let options = c.completion(a, p)?.get()?
     let .Some(edit) = options.items[0].text_edit else { assert false; return }
     assert edit.range == heme.Range { start: pos(2, 4), end: pos(2, 9) }
@@ -112,9 +112,9 @@ test "Late qualifiers agree across definitions, hover, references and partial ed
     assert c.definition(a, p)?.is_none()
     assert c.hover(a, p)?.is_none()
     assert c.completion(a, p)?.is_none()
-    assert c.references(b, pos(1, 2), false)?.get()?.is_empty()
+    assert c.references(b, position: pos(1, 2), include_declaration: false)?.get()?.is_empty()
     c.replace(a, "${US_DRAFT}See § 102\nfor details.")?
-    assert c.definition(a, p)?.get()?[0].uri == a
+    assert definition_sites(c.definition(a, p)?).get()?[0].uri == a
     c.replace(a, "${US_DRAFT}See §  of title 98.")?
     assert c.completion(a, pos(2, 6))?.get()?.items[0].detail == .Some("Remote")
     c.shutdown()?
