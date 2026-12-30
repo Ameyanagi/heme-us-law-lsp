@@ -1,0 +1,121 @@
+namespace uslawls
+
+test "Trailing Code titles after a comma or in brackets select the named draft" {
+    for tail in [", title 98, United States Code.", " (title 98).", " [Title 98]", ", Title 98.",
+                 " (of title 98)", ", title 98 of the United States Code.", " (title 98, U.S.C.)"] {
+        expect_source("${US_DRAFT}See § 102$tail", "See § 1", "US:98#102", "US:98")
+    }
+}
+
+test "A named authority after a comma or in a note cannot fall back to local" {
+    for tail in [", Trial Act.", ", Pub. L. 110-5", " (Trial Act)", " [Pub. L. 110-5]", " (CFR)", ", 45 C.F.R.",
+                 " (title 98, Code of Federal Regulations)", ", title 98 (California)", " (title 98"] {
+        expect_source("${US_DRAFT}See § 102$tail", "See § 1", "", "")
+    }
+}
+
+test "A title following several pinpoints qualifies the whole section" {
+    for tail in ["(a) and (b) of title 98.", "(a)(1), (2), or (3) of title 98.", "(b) through (d), title 98."] {
+        expect_source("${US_DRAFT}See § 102$tail", "See § 1", "US:98#102", "US:98")
+    }
+    expect_source("${US_DRAFT}See § 102(a) and (b) of the Trial Act.", "See § 1", "", "")
+}
+
+test "A shared trailing title resolves every bare section without overlapping ranges" {
+    for join in [" and ", ", ", " or ", ", § 104(a), and ", " through "] {
+        let first = "See § 102${join}"
+        let text = "$US_DRAFT${first}§ 103 of title 98."
+        expect_source(text, "See § 1", "US:98#102", "US:98")
+        expect_source(text, "${first}§ 1", "US:98#103", "US:98")
+        let draft = scan(sample("uslaw", text, .Utf16))
+        assert draft.entries[1].range.end.character == heme.utf16_len("See § 102")
+        for i in 1..draft.entries.len() { assert entry_scope(draft.entries[i]) == "US:98" }
+    }
+}
+
+test "A shared unsupported source invalidates earlier bare sections and completions" {
+    for tail in ["of the Trial Act", "of title 98, Code of Federal Regulations", "(title 98, CFR)", "of title 98 (California)"] {
+        let text = "${US_DRAFT}See § 102 and § 103 $tail."
+        expect_source(text, "See § 1", "", "")
+        expect_source(text, "See § 102 and § 1", "", "")
+    }
+}
+
+test "An explicit prefix is independent of a later list member's explicit title" {
+    let start = "98 USC § 102 and "
+    let text = "$US_DRAFT${start}§ 103 of title 97."
+    expect_source(text, "98 USC § 1", "US:98#102", "US:98")
+    expect_source(text, "${start}§ 1", "US:97#103", "US:97")
+    for tail in [", title 97", " (title 97)", " [title 97]"] {
+        expect_source("${US_DRAFT}See 98 U.S.C. § 102$tail.", "See 98 U.S.C. § 1", "", "")
+    }
+}
+
+test "A suffix split across physical lines cannot bind to the current title" {
+    for br in ["\n", "\r", "\r\n"] {
+        for tail in ["${br}of title 98, United States Code.", " of${br}title 98.", "${br}of the Trial Act.",
+                     "${br}Title 98.", " of title 98,${br}Code of Federal Regulations.", ",${br}Trial Act.",
+                     " and § 103${br}of title 98.", " of title 98,${br}Delaware Code."] {
+            let text = "${US_DRAFT}See § 102$tail"
+            let doc = sample("uslaw", text, .Utf16)
+            let draft = scan(doc)
+            std.test.assert_msg(draft.entries.len() == 1, text)
+            std.test.assert_msg(prefix_at(doc, pos(2, 7), "See § 1", draft).is_none(), text)
+        }
+    }
+}
+
+test "A blank line or a complete sentence before a possible suffix ends the citation" {
+    for tail in ["\n\nof title 98", ".\nof the Trial Act", ".\nTitle 98", "\ncontinues here.", ", see the list.",
+                 ", and 98 USC § 103.", " (Supp. V) and § 103.", " (see 98 USC § 103)."] {
+        let doc = sample("uslaw", "${US_DRAFT}See § 102$tail", .Utf16)
+        let draft = scan(doc)
+        let point = pos(2, 7)
+        assert entry_at(draft, point, .Token).get()?.key == "US:99#102"
+        assert prefix_at(doc, point, "See § 1", draft).get()?.scope == "US:99"
+    }
+}
+
+test "Edits on the next line invalidate the preceding citation in every encoding" {
+    for enc in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        for start in ["🪐 See § 102", "${US_DRAFT}See § 102", "${US_DRAFT}See § 102 and § 103"] {
+            let previous = sample("uslaw", "$start\r\ncontinues here.\n\n§ 723. End", enc)
+            let index = scan(previous)
+            let all = index.entries.len()
+            for ending in ["of title 98.", "of the Trial Act.", "continues here.", "title 98.", "", "of title 97."] {
+                let next = sample("uslaw", "$start\r\n$ending\n\n§ 723. End", enc)
+                assert reuse(mut index, previous, next)
+                compare_scan(index, next)
+                let dropped = ending.starts_with("of") || ending.starts_with("title")
+                assert (index.entries.len() < all) == dropped
+                previous = move next
+            }
+        }
+    }
+}
+
+test "Late qualifiers agree across definitions, hover, references and partial edits" {
+    let c = heme.TestClient.new(server())?
+    let a = "untitled:source"
+    let b = "untitled:other"
+    c.open(a, "uslaw", "${US_DRAFT}See § 102 and § 103 of title 98.")?
+    c.open(b, "uslaw", "Title 98\n§ 102. Remote\n§ 103. Other")?
+    let p = pos(2, 7)
+    assert c.definition(a, p)?.get()?[0].uri == b
+    assert c.hover(a, p)?.get()?.contents.value.contains("Remote")
+    assert c.references(b, pos(1, 2), false)?.get()?.len() == 1
+    assert c.references(a, pos(1, 2), false)?.get()?.is_empty()
+    let options = c.completion(a, p)?.get()?
+    let .Some(edit) = options.items[0].text_edit else { assert false; return }
+    assert edit.range == heme.Range { start: pos(2, 4), end: pos(2, 9) }
+    c.replace(a, "${US_DRAFT}See § 102\nof title 98.")?
+    assert c.definition(a, p)?.is_none()
+    assert c.hover(a, p)?.is_none()
+    assert c.completion(a, p)?.is_none()
+    assert c.references(b, pos(1, 2), false)?.get()?.is_empty()
+    c.replace(a, "${US_DRAFT}See § 102\nfor details.")?
+    assert c.definition(a, p)?.get()?[0].uri == a
+    c.replace(a, "${US_DRAFT}See §  of title 98.")?
+    assert c.completion(a, pos(2, 6))?.get()?.items[0].detail == .Some("Remote")
+    c.shutdown()?
+}

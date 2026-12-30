@@ -26,6 +26,7 @@ priv struct Citation {
     scope: str = ""
     heading: bool = false
     inherit_title: bool = false
+    next_sign: u64 = 0
 }
 
 priv fn blank(c: u32) -> bool {
@@ -170,14 +171,17 @@ priv fn scan_line(mut outline: Outline, doc: heme.Document, number: u64, line: s
             let last = if outline.entries.is_empty() { seed } else { outline.entries.get_view(outline.entries.len() - 1) }
             let trail = trail_at(doc, outline, number, line[..at], prev, last)
             let source = sign_source(doc, number, line[..at], trail, outline.scope)
-            if source is .Some(found) && (hit.inherit_title || accepts_suffix(found, hit.scope)) {
+            if source is .Some(found) && resolve_title(doc, number, line, outline.scope, found, mut hit) {
                 if found.wrapped { hit.heading = false }
-                if hit.inherit_title { hit.scope = found.scope.clone() }
             } else {
                 rejected = hit.end
                 at = hit.end
                 continue
             }
+        } else if split_source(doc, number, line, hit.end) {
+            rejected = hit.end
+            at = hit.end
+            continue
         }
         rejected = 0
         column += enc.units(line[prev..at])

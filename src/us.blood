@@ -143,6 +143,7 @@ priv fn unsupported_source(text: str) -> bool {
     let end = before_lead(text)
     if end.is_empty() { return false }
     if std.text.is_ascii_digit(end.byte(end.len() - 1)) { return true }
+    if end.starts_with("(") && pinpoint_end(end, 0) == end.len() { return false }
     let tail = end.floor_char_boundary(end.len() - std.num.min(end.len(), 160))
     let last = std.text.ascii_lower_str(end[tail..].clone())
     if last.contains("restatement") || last.contains("c.f.r.") || last.contains("c. f. r.") ||
@@ -293,8 +294,7 @@ priv fn title_tail(line: str, end: u64) -> Option<u64> {
 
 // "section N of the Other Act" and "section N of this title" have
 // different scopes. Never guess when the source is left unspecified.
-priv fn title_suffix(line: str, start: u64, local: str, mut hit: Citation) -> bool {
-    let .Some(which) = after_word(line, start, "of") else { return false }
+priv fn title_suffix(line: str, which: u64, local: str, mut hit: Citation) -> bool {
     if after_word(line, which, "title") is .Some(digits) {
         let .Some(end) = title_end(line, digits) else { return false }
         if end < line.len() && std.text.is_ascii_alnum(line.byte(end)) { return false }
@@ -346,26 +346,6 @@ priv fn section(line: str, start: u64, lead: u64, local: str) -> Option<Citation
         let body = spaces(line, end + 1)
         hit.heading = body > end + 1 && body < line.len()
     }
-    let tail = spaces(line, end)
-    if word || after_word(line, tail, "of").is_some() {
-        let before = hit.scope.clone()
-        if !title_suffix(line, tail, local, mut hit) { return .None }
-        if !before.is_empty() && before != hit.scope { return .None }
-    } else if sign {
-        hit.inherit_title = true
-    }
+    if !direct_suffix(line, local, word, mut hit) { return .None }
     .Some(move hit)
-}
-
-priv fn completion_title(line: str, marker: u64, source: SignSource, local: str) -> Option<str> {
-    let start = spaces(line, marker + "§".len())
-    let stop = section_end(line, start, .Completion) ?? start
-    let tail = spaces(line, pinpoint_end(line, stop))
-    if after_word(line, tail, "of").is_some() {
-        let hit = Citation { id: "", end: stop }
-        if !title_suffix(line, tail, local, mut hit) { return .None }
-        if !accepts_suffix(source, hit.scope) { return .None }
-        return .Some(move hit.scope)
-    }
-    .Some(source.scope.clone())
 }

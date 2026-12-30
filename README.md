@@ -77,6 +77,7 @@ draft. An explicit title still reaches another open draft.
 | Section heading | `§ 102a–2. Moon maps` |
 | Local reference | `See §102a-2(a)(1)`, `section 101 of this title` |
 | Another title | `98 U.S.C. § 101`, `98 USC 101`, `section 101 of title 98` |
+| Trailing source | `§ 101, title 98, United States Code`, `§ 101 (title 98)`, `§ 101 [title 98]` |
 | Other accepted spellings | `98 U. S. C. § 101`, `98 U.S. Code § 101`, `98 U.S.C. Sec. 101` |
 
 A heading starts a line, apart from indentation. Follow its section number
@@ -89,6 +90,11 @@ The scanner carries a named title through a joined list. For example,
 both signs in `98 U.S.C. § 101 et seq. and § 102` refer to title 98.
 It does not expand `et seq.` or identify an edition from a note like
 `(Supp. V)`. A citation can wrap after a title or a list comma.
+A same-line trailing title can also qualify repeated pinpoints or a list
+of bare signs. Both numbers in `See § 101 and § 102 of title 98` belong
+to title 98. A title explicitly written before an earlier item stays
+with that item. Keep a trailing source on the same line. A hard wrap
+before `of title 98` or inside the source can prevent navigation.
 A wrapped reference stays out of Outline. After unfinished prose such
 as `The agency violated`, a line starting with `§ 102. The court agreed.`
 is skipped because it could be a reference. Use a blank line before
@@ -183,7 +189,8 @@ or its `bin/code` launcher if needed.
 [Heme](package.blood) applies edits and negotiates UTF-8, UTF-16 or UTF-32
 positions. [Incremental analysis](src/incremental.blood) compares
 `Context.previous` using `Document.changes_since`. It rescans the changed
-lines and one successor, then follows wrapped references until the next
+lines and both adjacent lines because a qualifier can occur before or
+after a citation. It then follows wrapped references until the next
 line would see the same preceding citation. Editing the first nonblank
 line or changing the sequence of heading keys triggers a full scan.
 [Randomized tests](src/incremental_tests.blood) compare each result with
@@ -209,6 +216,10 @@ and an edit in a pair sharing all 1,200 headings. Measurements include
 document updates and diagnostic publication. They exclude opening,
 transport and editor rendering. Snapshot comparison and shifting later
 entries can still take time proportional to the document size.
+
+Use `blood bench --frozen -k signs` to compare [single-line scans](bench/authority.blood).
+The fixtures repeat a section sign 1,000 to 16,000 times after a known
+or unsupported source, including a run of unclosed notes.
 
 ## Origin and license
 

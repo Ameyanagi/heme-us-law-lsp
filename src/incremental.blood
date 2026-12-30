@@ -77,10 +77,13 @@ priv fn reuse(mut index: Outline, previous: heme.Document, doc: heme.Document) -
     let .Some(first) = index.first else { return false }
     if change.start <= first { return false }
 
-    // Scan the changed lines and at least one unchanged successor for
-    // wrapped qualifications. Follow a wrapped list until the
-    // incoming context for the next line agrees with the previous scan.
-    let seed = last_on_line(index, change.start - 1)
+    // A trailing source on the next line can invalidate the preceding
+    // citation. Skip an unchanged title header, but include a file-local
+    // first line if it can contain a citation.
+    if change.start > first + 1 || index.scope.is_empty() { change.start -= 1 }
+    let seed: Option<view Entry> = if change.start == 0 { .None } else { last_on_line(index, change.start - 1) }
+    // Follow wrapped lists until the incoming context for the next
+    // unchanged line agrees with the previous scan.
     let replacement = Outline { uri: "", scope: index.scope.clone() }
     let number = change.start
     while number < change.end || change.previous_end < previous.line_count() {

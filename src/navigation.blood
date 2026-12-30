@@ -26,7 +26,10 @@ priv fn prefix_at(doc: heme.Document, pos: heme.Position, before: view str, loca
     let after = if prior is .Some(e) && e.range.end.line == pos.line { doc.line_prefix(e.range.end)?.len() } else { 0 }
     let trail = trail_at(doc, local, pos.line, before[..start], after, prior)
     let source = sign_source(doc, pos.line, before[..start], trail, local.scope)?
-    let scope = completion_title(line, start, source, local.scope)?
+    let hit = Citation { id: "", end: pinpoint_end(line, std.num.max(stop, digits)) }
+    if !direct_suffix(line, local.scope, false, mut hit) ||
+       !resolve_title(doc, pos.line, line, local.scope, source, mut hit) { return .None }
+    let scope = move hit.scope
     let extra = doc.encoding().units(line[cursor..std.num.max(stop, cursor)])
     let end = heme.Position { line: pos.line, character: pos.character + extra }
     .Some(Prefix {

@@ -1,0 +1,124 @@
+namespace uslawls
+
+// Return the start of a coordinate item after a comma, "and", etc.
+// Do not step over a second citation's qualifier or sentence boundary.
+priv fn joined_item(line: str, at: u64) -> Option<u64> {
+    let comma = line.matches_at(at, ",")
+    let start = if comma { spaces(line, at + 1) } else { at }
+    if start >= line.len() { return .None }
+    let first = std.text.ascii_lower(line.byte(start))
+    if first != 'a' && first != 'o' && first != 't' {
+        if comma { return .Some(start) }
+        return .None
+    }
+    let end = line.skip_bytes(start, |c| { std.text.is_ascii_alpha(c) })
+    if end > start && end - start <= 7 && section_connector(line[start..end]) {
+        return .Some(spaces(line, end))
+    }
+    if comma { return .Some(start) }
+    .None
+}
+
+// A short note such as "(Supp. V)" or "(see 98 USC § 3)" may annotate
+// a citation. A trailing name or code can instead identify another source.
+priv fn other_source(line: str, start: u64) -> bool {
+    if start >= line.len() { return false }
+    let end = line.skip_bytes(start, |c| { std.text.is_ascii_alpha(c) })
+    if end == start {
+        if !std.text.is_ascii_digit(line.byte(start)) { return false }
+        if qualified_code(line, start).is_some() { return false }
+        let n = line.skip_bytes(start, |c| { std.text.is_ascii_digit(c) })
+        let at = spaces(line, n)
+        return matches(line, at, "cfr") || matches(line, at, "C.F.R.") || matches(line, at, "C. F. R.")
+    }
+    if end - start <= 20 && lead_word(line[start..end]) { return false }
+    if matches(line, start, "supp.") || matches(line, start, "ed.") { return false }
+    if std.text.is_ascii_upper(line.byte(start)) { return true }
+    let stop = line.floor_char_boundary(std.num.min(line.len(), start + 96))
+    let tail = std.text.ascii_lower_str(line[start..stop].clone())
+    tail.starts_with("pub. l.") || tail.starts_with("c.f.r.") || tail.starts_with("cfr") ||
+    tail.starts_with("ucc") || tail.starts_with("restatement") || tail.contains(" act") ||
+    tail.contains(" code") || tail.contains(" law") || tail.contains(" regulations")
+}
+
+// Check the same right-hand syntax for navigation and completion.
+// A title after "(a) and (b)" applies to the single containing section.
+priv fn direct_suffix(line: str, local: str, required: bool, mut hit: Citation) -> bool {
+    let at = spaces(line, hit.end)
+    while joined_item(line, at) is .Some(item) {
+        if line.matches_at(item, "§") { hit.next_sign = item; break }
+        if !line.matches_at(item, "(") { break }
+        let stop = pinpoint_end(line, item)
+        if stop == item { break }
+        hit.end = stop
+        at = spaces(line, stop)
+    }
+    if at == line.len() || hit.next_sign > 0 || line.byte(at) == '.' {
+        hit.inherit_title = hit.scope.is_empty()
+        return !required
+    }
+    let comma = line.matches_at(at, ",")
+    let start = if comma { spaces(line, at + 1) } else { at }
+    let round = line.matches_at(start, "(")
+    let bracket = round || line.matches_at(start, "[")
+    let from = if bracket { spaces(line, start + 1) } else { start }
+    let of = after_word(line, from, "of")
+    let which = of ?? from
+    if of.is_some() || after_word(line, which, "title").is_some() {
+        let before = hit.scope.clone()
+        if !title_suffix(line, which, local, mut hit) { return false }
+        if !before.is_empty() && before != hit.scope { return false }
+        if bracket {
+            let close = spaces(line, hit.end)
+            if !line.matches_at(close, if round { ")" } else { "]" }) { return false }
+            hit.end = close + 1
+        }
+        return true
+    }
+    if required || (line.len() == from + 2 && matches(line, from, "of")) ||
+       (line.len() == from + 5 && matches(line, from, "title")) { return false }
+    if (comma || bracket) && other_source(line, from) { return false }
+    hit.inherit_title = hit.scope.is_empty()
+    true
+}
+
+// A source split across lines is outside this grammar. Never complete
+// or index the first line as if a source on the next line did not exist.
+priv fn split_source(doc: heme.Document, number: u64, line: str, end: u64) -> bool {
+    let at = spaces(line, end)
+    let comma = line.matches_at(at, ",")
+    if at != line.len() && (!comma || spaces(line, at + 1) != line.len()) { return false }
+    let .Some(next) = doc.line(number + 1) else { return false }
+    let lead = line_lead(next, number + 1)
+    if lead == next.len() { return false }
+    if after_word(next, lead, "of").is_some() || after_word(next, lead, "title").is_some() { return true }
+    comma && other_source(next, lead)
+}
+
+// Inspect a joined list once, from its first unqualified item. Later
+// signs inherit that decision through the normal preceding-item path.
+// Keep each item's range separate from its neighbors.
+priv fn resolve_title(doc: heme.Document, number: u64, line: str, local: str,
+    source: SignSource, mut hit: Citation) -> bool {
+    if !hit.inherit_title {
+        return accepts_suffix(source, hit.scope) && !split_source(doc, number, line, hit.end)
+    }
+    hit.scope = source.scope.clone()
+    let end = hit.end
+    if !source.inherited && source.scope.is_empty() {
+        let item = hit.next_sign
+        while item > 0 {
+            let digits = spaces(line, item + "§".len())
+            let .Some(stop) = section_end(line, digits, .Citation) else { return false }
+            let next = Citation { id: "", end: pinpoint_end(line, stop) }
+            if !direct_suffix(line, local, false, mut next) { return false }
+            item = next.next_sign
+            end = next.end
+            if !next.inherit_title {
+                hit.scope = move next.scope
+                break
+            }
+        }
+    }
+    !split_source(doc, number, line, end)
+}
