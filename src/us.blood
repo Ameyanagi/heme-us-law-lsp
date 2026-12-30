@@ -71,8 +71,11 @@ priv fn local_sign(prefix: str) -> bool {
         last == '"' || last >= 0x1f000 { return true }
     let begin = left.rskip_bytes(left.len(), |c| { std.text.is_ascii_alpha(c) })
     if begin == left.len() || left.len() - begin > 20 { return false }
-    let word = std.text.ascii_lower_str(left[begin..].clone())
-    match word {
+    lead_word(left[begin..])
+}
+
+priv fn lead_word(text: str) -> bool {
+    match std.text.ascii_lower_str(text) {
         "see" | "also" | "check" | "consult" | "read" | "compare" | "under" | "except" |
         "in" | "to" | "at" | "from" | "per" | "by" | "with" | "of" | "for" | "and" |
         "or" | "through" | "following" | "use" | "apply" | "follows" | "refer" |
@@ -115,16 +118,29 @@ priv fn section_connector(word: str) -> bool {
     }
 }
 
-// A connector after an unrecognized numbered source (CFR part, public
-// law, etc.) cannot make the next sign local. A resolved prior section
-// and an explicit title are handled before reaching this check.
+// Look behind punctuation and short lead-ins as well as conjunctions.
+// "the UCC (" and "the Trial Act, as provided in" still name sources.
+priv fn before_lead(text: str) -> view str from { text } {
+    let end = trim_end(text)
+    for _ in 0..8 {
+        if end.is_empty() { break }
+        let last = end.floor_char_boundary(end.len() - 1)
+        let ch = std.text.decode_char(end, last).c
+        if ch == ',' || ch == '(' || ch == '[' || ch == ':' || ch == '"' || ch == '“' {
+            end = trim_end(end[..last])
+            continue
+        }
+        let at = end.rskip_bytes(end.len(), |c| { std.text.is_ascii_alpha(c) })
+        if at == end.len() || end.len() - at > 20 { break }
+        let word = end[at..]
+        if !lead_word(word) && word != "as" && word != "provided" && word != "stated" && word != "pursuant" { break }
+        end = trim_end(end[..at])
+    }
+    end
+}
+
 priv fn unsupported_source(text: str) -> bool {
-    let left = trim_end(text)
-    if left.is_empty() { return false }
-    let at = left.rskip_bytes(left.len(), |c| { std.text.is_ascii_alpha(c) })
-    let connector = at < left.len() && left.len() - at <= 7 && section_connector(left[at..])
-    let before = if connector { trim_end(left[..at]) } else { left }
-    let end = if before.ends_with(",") { trim_end(before[..before.len() - 1]) } else { before }
+    let end = before_lead(text)
     if end.is_empty() { return false }
     if std.text.is_ascii_digit(end.byte(end.len() - 1)) { return true }
     let tail = end.floor_char_boundary(end.len() - std.num.min(end.len(), 160))
@@ -133,7 +149,7 @@ priv fn unsupported_source(text: str) -> bool {
        last.contains("cfr ") || last.contains("pub. l.") || last.contains("public law ") ||
        last.contains("of title ") { return true }
     for suffix in ["c.f.r.", "c. f. r.", "cfr", "ucc", "u.c.c.", "i.r.c.", "u.s.c.", "u.s.c.a.", "u.s.c.s.",
-                   "app.", "act", "code", "regulations", "torts", "manual", "stat.", "law"] {
+                   "app.", "reg.", "act", "code", "regulations", "torts", "manual", "stat.", "law"] {
         if !last.ends_with(suffix) { continue }
         let start = last.len() - suffix.len()
         if start == 0 || !std.text.is_ascii_alnum(last.byte(start - 1)) { return true }
@@ -156,6 +172,7 @@ priv fn wrapped_source(doc: heme.Document, number: u64, trail: Trail, local: str
             return .Some(SignSource { scope: entry_scope(prior).to_owned(), wrapped: true, inherited: true })
         }
     }
+    if tail.ends_with("?") || tail.ends_with("!") { return .Some(SignSource {}) }
     let sentence = sentence_start(tail)
     let rest = tail[sentence..]
     if title_before(left) is .Some(scope) && !scope.is_empty() {
@@ -163,7 +180,11 @@ priv fn wrapped_source(doc: heme.Document, number: u64, trail: Trail, local: str
     }
     if rest.contains("§") || unsupported_source(rest) { return .None }
     if sentence == 0 && trail.above is .Some(prior) && entry_scope(prior) != local { return .None }
+    if sentence > 0 && rest.is_empty() { return .Some(SignSource {}) }
+    // A hanging prose line cannot turn a sentence-ending reference into
+    // a section heading. Keep known lead-ins and refuse unclear ones.
     if !rest.is_empty() && local_sign(rest) { return .Some(SignSource { wrapped: true }) }
+    for c in left.chars() { if std.text.is_alphanumeric(c) { return .None } }
     .Some(SignSource {})
 }
 
@@ -266,7 +287,7 @@ priv fn title_tail(line: str, end: u64) -> Option<u64> {
     }
     if of.is_some() || matches(line, at, "code") || matches(line, at, "CFR") ||
        matches(line, at, "C.F.R.") || matches(line, at, "C. F. R.") || matches(line, at, "regulations") { return .None }
-    if comma && at < line.len() && std.text.is_ascii_upper(line.byte(at)) { return .None }
+    if at < line.len() && std.text.is_ascii_upper(line.byte(at)) { return .None }
     .Some(end)
 }
 

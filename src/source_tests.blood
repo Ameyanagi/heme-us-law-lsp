@@ -1,0 +1,83 @@
+namespace uslawls
+
+test "An abbreviation inside an unsupported source cannot start a local sentence" {
+    for left in ["See Pub. L. 110-5, div. A, and ", "See 45 C.F.R. subpt. B and ",
+                 "Restatement (Second) of Contracts § 90 cmt. a and ", "See 45 C.F.R. § 46 tbl. A and ",
+                 "See Treas. Reg. and ", "See 45 C.F.R. § 46 custom. IV and "] {
+        expect_source("$US_DRAFT${left}§ 102", "${left}§ 1", "", "")
+    }
+}
+
+test "An unknown intervening abbreviation cannot quietly drop a named title" {
+    for label in ["subch. II", "div. A", "custom. IV"] {
+        let left = "See 98 U.S.C. § 101 $label and "
+        expect_source("$US_DRAFT${left}§ 102", "${left}§ 1", "", "")
+    }
+}
+
+test "New sentences and explicit title changes can follow rejected references" {
+    for left in ["See 45 C.F.R. § 101. See ", "Restatement (Second) of Contracts § 90. Under ",
+                 "Pub. L. 110-5, div. A. Check ", "See 45 C.F.R. § 101 and 99 USC "] {
+        expect_source("$US_DRAFT${left}§ 102", "${left}§ 1", "US:99#102", "US:99")
+    }
+}
+
+test "A bare sign after unfinished prose cannot manufacture a second heading" {
+    for left in ["The agency violated", "The agency violated a provision,", "The agency violated (see"] {
+        let text = "$US_DRAFT$left\n§ 102. The court agreed."
+        let index = scan(sample("uslaw", text, .Utf16))
+        std.test.assert_msg(index.headings.len() == 1 && duplicates(index).is_empty(), text)
+    }
+    expect_source("${US_DRAFT}The agency violated\n§ 102. The court agreed.", "§ 1", "", "")
+}
+
+test "Ordinary heading boundaries survive the wrapped prose check" {
+    for left in ["Title 99", "☽", "Title 99\n§ 101. First", "The agency acted.", "When?", "Done!",
+                 "See 98 USC § 101.", "Unfinished prose\n"] {
+        let text = "$left\n§ 102. New heading"
+        let index = scan(sample("uslaw", text, .Utf16))
+        std.test.assert_msg(!index.entries.is_empty(), text)
+        let last = index.entries[index.entries.len() - 1]
+        std.test.assert_msg(last.heading.is_some() && last.key.ends_with("#102"), text)
+    }
+}
+
+test "A wrapped body line cannot make peer section numbers ambiguous" {
+    let c = heme.TestClient.new(server())?
+    let a = "untitled:a"
+    let b = "untitled:b"
+    c.open(a, "uslaw", "Title 99\nThe agency violated\n§ 102. The court agreed.")?
+    c.open(b, "uslaw", US_DRAFT)?
+    assert c.diagnostics(b).get()?.diagnostics.is_empty()
+    assert c.symbols(a)?.get()?.is_empty()
+    c.replace(a, "Title 99\nThe report ended.\n§ 102. New heading")?
+    assert c.diagnostics(b).get()?.diagnostics.len() == 1
+    c.replace(a, "Title 99\nThe agency violated\n§ 102. The court agreed.")?
+    assert c.diagnostics(b).get()?.diagnostics.is_empty()
+    c.shutdown()?
+}
+
+test "Brackets and lead-ins do not erase other authorities" {
+    for left in ["the UCC (", "California Penal Code (", "Trial Act, in ", "Trial Act, see ",
+                 "UCC [", "Trial Act (see ", "The Trial Act, as provided in "] {
+        expect_source("$US_DRAFT${left}§ 102)", "${left}§ 1", "", "")
+    }
+    for left in ["(see ", "As provided in ", "For more detail, see ", "[", "(in "] {
+        expect_source("$US_DRAFT${left}§ 102)", "${left}§ 1", "US:99#102", "US:99")
+    }
+}
+
+test "A numeric title cannot override a following state code name" {
+    for suffix in ["D.C. Code", "Delaware Code", "California Penal Code"] {
+        expect_source("${US_DRAFT}See § 102 of title 98 $suffix", "See § 1", "", "")
+        let draft = scan(sample("uslaw", "${US_DRAFT}See section 102 of title 98 $suffix", .Utf16))
+        assert draft.entries.len() == 1
+    }
+}
+
+test "Source abbreviations before a hard wrap do not license a new local section" {
+    for left in ["See Pub. L. 110-5, div.", "See 45 C.F.R. subpt.", "Restatement (Second) of Contracts § 90 cmt.",
+                 "See 45 C.F.R. § 46 tbl.", "See Treas. Reg.", "See 98 U.S.C. § 101 subch."] {
+        expect_source("$US_DRAFT$left\n§ 102", "§ 1", "", "")
+    }
+}

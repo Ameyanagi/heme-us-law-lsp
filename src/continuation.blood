@@ -48,7 +48,8 @@ priv fn abbreviation(left: str) -> bool {
     if size == 1 { return true }
     if size < 2 || size > 5 { return false }
     match std.text.ascii_lower_str(left[at..].clone()) {
-        "seq" | "supp" | "app" | "sec" | "stat" | "pub" | "vol" | "art" | "ed" | "rev" | "no" | "pt" => true,
+        "seq" | "supp" | "app" | "sec" | "stat" | "pub" | "vol" | "art" | "ed" | "rev" | "no" | "pt" |
+        "div" | "tit" | "subch" | "subpt" | "ch" | "cl" | "para" | "cmt" | "tbl" | "reg" => true,
         _ => false,
     }
 }
@@ -65,11 +66,17 @@ priv fn sentence_start(gap: str) -> u64 {
             at = end
             continue
         }
-        if ch.c == '.' && !abbreviation(gap[..at]) &&
-                  (at + 1 == gap.len() || blank(std.text.decode_char(gap, at + 1).c)) {
+        if ch.c == '.' && (at + 1 == gap.len() || blank(std.text.decode_char(gap, at + 1).c)) {
             let next = spaces(gap, at + 1)
-            let end = gap.skip_bytes(next, |c| { std.text.is_ascii_alpha(c) })
-            if end - next > 7 || !section_connector(gap[next..end]) { after = at + 1 }
+            // A short label such as "div. A" is not a new sentence.
+            // Inside a line, require an explicit capitalized lead-in.
+            if next == gap.len() {
+                if !abbreviation(gap[..at]) { after = at + 1 }
+            } else if std.text.is_ascii_upper(gap.byte(next)) {
+                let end = gap.skip_bytes(next, |c| { std.text.is_ascii_alpha(c) })
+                let word = gap[next..end]
+                if word.len() <= 20 && lead_word(word) && !section_connector(word) { after = at + 1 }
+            }
         }
         at += ch.len
     }

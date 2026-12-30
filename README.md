@@ -89,15 +89,19 @@ The scanner carries a named title through a joined list. For example,
 both signs in `98 U.S.C. § 101 et seq. and § 102` refer to title 98.
 It does not expand `et seq.` or identify an edition from a note like
 `(Supp. V)`. A citation can wrap after a title or a list comma.
-A wrapped reference stays out of Outline. Leave a blank line before an
-independent heading to clear any preceding citation context.
+A wrapped reference stays out of Outline. After unfinished prose such
+as `The agency violated`, a line starting with `§ 102. The court agreed.`
+is skipped because it could be a reference. Use a blank line before
+an independent heading to clear any preceding citation context.
 
 The scanner skips many unsupported sources such as regulations,
 appendices, public laws and dated editions before a sign. It also
 skips conflicting explicit titles, including a foreign title paired with
 `of this title`, and jurisdiction labels such as
-`section 10 of title 40 (California)`. Unfamiliar lead-ins and connectors
-can suppress genuine citations. Prefer a clear phrase like `See § 101`
+`section 10 of title 40 (California)`. An abbreviation or an unknown label
+inside an unsupported list does not reliably mark a sentence boundary.
+An explicit restart like `. See § 101` is easier to recognize.
+Unfamiliar lead-ins and connectors can suppress genuine citations. Prefer a clear phrase like `See § 101`
 or include the title. Ambiguous prose, tables of contents, amendments,
 ranges, lists with omitted signs and references to other authorities
 can be missed or misread.
