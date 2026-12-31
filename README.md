@@ -4,6 +4,10 @@ Follow section references between open US Code drafts in VS Code. Hover
 shows a heading from your text. **F12** opens its location and **Shift+F12**
 finds uses across drafts, including unsaved ones.
 
+[Read the documentation](https://ameyanagi.github.io/heme-us-law-lsp/) for
+a walkthrough with a screenshot, the recognized citation forms and every
+editor feature.
+
 [Heme](https://github.com/Ameyanagi/heme-lsp) handles the language server
 protocol. The Blood server reads editor snapshots over standard I/O and
 has no filesystem or network capability. The extension works offline
@@ -210,6 +214,16 @@ development client. Reload VS Code after rebuilding.
 
 ```sh
 code --extensionDevelopmentPath="$PWD/editors/vscode" examples/*.uslaw
+```
+
+### Documentation site
+
+The [published site](https://ameyanagi.github.io/heme-us-law-lsp/) is built
+from [docs](docs/) by the renderer in [website](website/README.md).
+
+```sh
+npm ci --prefix website --ignore-scripts
+npm test --prefix website
 ```
 
 ### Verify changes
