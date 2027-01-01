@@ -21,7 +21,7 @@ If you previously installed Heme Law, uninstall `heme-local.heme-law`
 and reload VS Code to avoid duplicate providers. Existing `.uslaw`
 files and the `uslaw` language ID still work.
 
-Building requires x86-64 Linux with glibc, [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26),
+Building requires x86-64 Linux with glibc, [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30),
 Clang 16 or later, Git and Node.js 24 with npm. Use desktop VS Code 1.91
 or later. Run these commands in the repository root.
 

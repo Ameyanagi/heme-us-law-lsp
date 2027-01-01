@@ -4,7 +4,7 @@ The Heme US Law server speaks the Language Server Protocol over standard I/O. Th
 
 ## Run the server
 
-Build the binary with [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) and Clang 16 or later on x86-64 Linux.
+Build the binary with [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) and Clang 16 or later on x86-64 Linux.
 
 ```sh
 scripts/fetch.sh

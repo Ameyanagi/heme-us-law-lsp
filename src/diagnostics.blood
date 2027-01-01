@@ -114,7 +114,7 @@ priv fn refresh(mut library: Library, workspace: heme.Workspace, scope: str, mut
     }
 }
 
-// Kept apart because Blood 0.0.26 refuses reads of ctx after this closure.
+// Kept apart because Blood 0.0.30 refuses reads of ctx after this closure.
 priv fn relink(mut library: Library, index: u64, doc: heme.Document, range: heme.Range) {
     library.notices.with_value_mut(index, |mut item| {
         item.peer = .Some(heme.Location { uri: doc.uri().to_owned(), range })
@@ -142,7 +142,7 @@ priv fn publish_edit(mut library: Library, ctx: heme.Context, mut client: heme.C
     }
 }
 
-// Kept apart because Blood 0.0.26 refuses reads of ctx after this closure.
+// Kept apart because Blood 0.0.30 refuses reads of ctx after this closure.
 priv fn update_outline(mut library: Library, index: u64, old: heme.Document, doc: heme.Document) -> bool {
     let valid = false
     library.files.with_value_mut(index, |mut outline| { valid = reuse(mut outline, old, doc) })

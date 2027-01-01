@@ -8,7 +8,7 @@ Heme US Law reads the text in your open tabs. It does not retrieve official text
 
 Install these build tools first.
 
-- [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
+- [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30)
 - Clang 16 or later on a system with glibc
 - Git
 - Node.js 24 with npm
